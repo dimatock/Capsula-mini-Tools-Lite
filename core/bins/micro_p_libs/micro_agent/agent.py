@@ -479,9 +479,9 @@ class Agent:
         for event in prepared:
             if getattr(event, "kind", None) == ev.ERROR_CLEARED:
                 print("RECOVERED")
-        was_dialog = self.state.dialog
+        was_dialog = self.state.dialog_active
         self.last_commands = self.state.handle_all(prepared)
-        if was_dialog and not self.state.dialog:
+        if was_dialog and not self.state.dialog_active:
             print("DIALOG end")
         self._dispatch(self.last_commands)
         return self.last_commands

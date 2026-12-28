@@ -5,6 +5,7 @@
 """
 
 from micro_agent.core import events as ev
+from micro_agent.intent import normalize
 from micro_radio.text import announce_name
 
 STATE_BASE = "base"
@@ -38,6 +39,8 @@ CMD_RADIO_START = "radio_start"
 CMD_RADIO_RELEASE = "radio_release"
 CMD_RADIO_STOP = "radio_stop"
 
+# Так system.txt просит отвечать на обрывки и чужой разговор.
+UNHEARD_TEXT = "не расслышал"
 RADIO_NOT_FOUND_TEXT = "Станция не найдена"
 RADIO_NOT_PLAYING_TEXT = "Сейчас радио не играет"
 RADIO_EXCLUDED_TEXT = "Станция исключена"
@@ -88,6 +91,7 @@ class StateMachine:
         self.network_resume = initial
         self.dialog = bool(dialog)
         self.dialog_next = False
+        self.dialog_active = False
         self.pending_station = None
         self.preparing_station = None
         self.preparing_excluded = None
@@ -98,12 +102,13 @@ class StateMachine:
         """Включить/выключить режим диалога."""
         self.dialog = bool(enabled)
         if not self.dialog:
-            self.dialog_next = False
+            self._reset_dialog()
         return self.dialog
 
     def _reset_dialog(self):
-        self.dialog = False
+        """Закончить текущий диалог; настройка `dialog` остаётся."""
         self.dialog_next = False
+        self.dialog_active = False
 
     def _clear_pending(self):
         had = (self.pending_station is not None
@@ -204,7 +209,8 @@ class StateMachine:
             if self.state != STATE_THINK:
                 return []
             text = _get(event, "text", "")
-            self.dialog_next = True
+            # Не слушать дальше фоновый разговор или телевизор.
+            self.dialog_next = normalize(text) != UNHEARD_TEXT
             self.state = STATE_SPEAK
             return [self._ui(STATE_SPEAK),
                     command(CMD_SPEAK, text=text)]
@@ -220,6 +226,7 @@ class StateMachine:
             if self.dialog and self.dialog_next:
                 # Ответ LLM: сразу слушаем следующий вопрос, без ww.
                 self.dialog_next = False
+                self.dialog_active = True
                 self.state = STATE_ASR
                 return [self._ui(STATE_WAKE),
                         command(CMD_ACK),
@@ -497,6 +504,7 @@ class StateMachine:
             "network_resume": self.network_resume,
             "dialog": self.dialog,
             "dialog_next": self.dialog_next,
+            "dialog_active": self.dialog_active,
             "pending_station": (
                 self.pending_station.get("name")
                 if self.pending_station else None),
