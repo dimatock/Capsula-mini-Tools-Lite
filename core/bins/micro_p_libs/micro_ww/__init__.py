@@ -10,7 +10,7 @@ from micro_ww.sources.base import Source
 from micro_ww.window import ProbabilityWindow
 from micro_ww.ww import WakeWord
 
-__version__ = "0.1.2"
+__version__ = "0.1.3"
 
 __all__ = [
     "Config",

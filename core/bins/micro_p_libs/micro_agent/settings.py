@@ -45,6 +45,7 @@ DEFAULTS = {
         "threshold": "0.7",
         "window": "5",
         "cooldown_ms": "1000",
+        "music_mic": "speex",
     },
     "asr": {
         "engine": "yandexv1",
@@ -184,6 +185,7 @@ BOOL_KEYS = (
     ("player", "enabled"),
 )
 CHOICES = {
+    ("ww", "music_mic"): ("front_rear", "speex", "mono"),
     ("tts", "sample_rate"): ("8000", "16000", "22050", "48000"),
     ("tts", "emotion"): ("neutral", "good", "evil"),
 }

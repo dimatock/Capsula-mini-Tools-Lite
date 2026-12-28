@@ -9,6 +9,10 @@ from micro_agent.errors import AgentError
 
 DEFAULT_MODEL = "/home/microp/micro_ww/models/hey_jarvis.json"
 DEFAULT_MIC_SOURCE = "mics"
+# Как слушать ключевую фразу поверх своего радио.
+MUSIC_FRONT_REAR = "front_rear"   # передние микрофоны минус задние
+MUSIC_SPEEX = "speex"             # заводское эхоподавление
+MUSIC_MONO = "mono"               # как без музыки
 DEFAULT_ASR_ENGINE = "yandexv1"
 DEFAULT_MAX_SECONDS = 25.0
 DEFAULT_ASR_THRESHOLD_DB = -48.0
@@ -45,6 +49,7 @@ class Speech:
                  asr_min_speech=DEFAULT_ASR_MIN_SPEECH,
                  asr_silence=DEFAULT_ASR_SILENCE,
                  threshold=None, window=None, cooldown_ms=None,
+                 music_mic=MUSIC_MONO,
                  ww_factory=None, asr_factory=None):
         self._ww = ww
         self._asr = asr
@@ -61,6 +66,9 @@ class Speech:
         self.threshold = threshold
         self.window = window
         self.cooldown_ms = cooldown_ms
+        self.music_mic = str(music_mic)
+        self._music = False
+        self._music_failed = False
         self._ww_factory = ww_factory
         self._asr_factory = asr_factory
         self._paused = False
@@ -72,7 +80,7 @@ class Speech:
         options = {
             "engine": "microwakeword",
             "model": self.model,
-            "mic": lambda: MicroHalMic(source=self.mic_source),
+            "mic": lambda: MicroHalMic(**self._ww_mic()),
         }
         if self.threshold is not None:
             options["threshold"] = self.threshold
@@ -81,6 +89,14 @@ class Speech:
         if self.cooldown_ms is not None:
             options["cooldown_ms"] = self.cooldown_ms
         return WakeWord(**options)
+
+    def _ww_mic(self):
+        """Откуда брать звук для ключевой фразы сейчас."""
+        if not self._music:
+            return {"source": self.mic_source}
+        if self.music_mic == MUSIC_SPEEX:
+            return {"source": MUSIC_SPEEX}
+        return {"source": self.mic_source, "spatial": True}
 
     def _make_asr(self):
         from micro_asr import ASR
@@ -112,12 +128,37 @@ class Speech:
         if not self._opened:
             raise AgentError("речь не открыта")
 
+    def set_music(self, playing):
+        """Играет ли своё радио: тогда слушать через `music_mic`."""
+        self._require()
+        if not playing:
+            self._music_failed = False
+        music = bool(playing and not self._music_failed
+                     and self.music_mic != MUSIC_MONO
+                     and self.mic_source == DEFAULT_MIC_SOURCE)
+        if music == self._music:
+            return music
+        self._music = music
+        try:
+            # Источник откроется заново в следующем wait_keyword().
+            self._ww.stop()
+        except Exception as exc:
+            raise AgentError("ключевое слово: {}".format(exc))
+        print("WW mic", self.music_mic if music else MUSIC_MONO)
+        return music
+
     def wait_keyword(self, timeout=None):
         """Ждать ключевую фразу; вернуть событие или None."""
         self._require()
         try:
             event = self._ww.listen(timeout=timeout)
         except Exception as exc:
+            if self._music:
+                # Не прерывать радио: до его остановки слушать как обычно.
+                print("WW mic", self.music_mic, "failed:", str(exc))
+                self.set_music(False)
+                self._music_failed = True
+                return None
             raise AgentError("ключевое слово: {}".format(exc))
         if event is not None:
             self._ww.stop()
@@ -223,4 +264,6 @@ class Speech:
             "threshold": self.threshold,
             "window": self.window,
             "cooldown_ms": self.cooldown_ms,
+            "music_mic": self.music_mic,
+            "music": self._music,
         }

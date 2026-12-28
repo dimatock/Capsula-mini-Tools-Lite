@@ -928,6 +928,9 @@ class Agent:
         if not callable(wait):
             return
         try:
+            music = getattr(speech, "set_music", None)
+            if callable(music):
+                music(self.state.state == STATE_MEDIA)
             event = wait(timeout=0)
         except Exception as exc:
             self.post(Event(ev.ERROR, message=str(exc),
@@ -1197,6 +1200,7 @@ def build_speech(settings, config=None):
         threshold=settings.get_float("ww", "threshold", 0.0, 1.0),
         window=settings.get_int("ww", "window", 1, 1000),
         cooldown_ms=settings.get_int("ww", "cooldown_ms", 0),
+        music_mic=settings.get("ww", "music_mic").strip().lower(),
         mic_source=config.mic_source,
         max_seconds=config.max_utterance,
         asr_engine=settings.get("asr", "engine") or "yandexv1",
@@ -1289,7 +1293,8 @@ def main():
     speech = build_speech(settings, config)
     print("WW threshold", speech.threshold,
           "window", speech.window,
-          "cooldown", speech.cooldown_ms)
+          "cooldown", speech.cooldown_ms,
+          "music_mic", speech.music_mic)
     print("ASR", speech.asr_engine,
           "threshold", speech.asr_threshold_db,
           "min_speech", speech.asr_min_speech,

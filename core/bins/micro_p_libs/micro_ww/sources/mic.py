@@ -5,10 +5,14 @@
 
 - `mics` - захват `channels=1`, моно сводит Pulse;
 - `speex` - готовый моно-поток после beamforming и AGC.
+
+С `spatial` захватываются все 4 канала `mics`, а моно считается как
+«передние минус задние»: так ключевую фразу слышно поверх музыки.
 """
 
 from micro_ww.errors import WwError
 from micro_ww.sources.base import Source
+from micro_ww.spatial import CHANNELS as SPATIAL_CHANNELS, front_minus_rear
 
 DEFAULT_SOURCE = "mics"
 DEFAULT_RATE = 16000
@@ -43,7 +47,7 @@ class MicroHalMic(Source):
 
     def __init__(self, source=DEFAULT_SOURCE, window_ms=DEFAULT_WINDOW_MS,
                  settle_ms=None, stream=None, rate=DEFAULT_RATE,
-                 channels=DEFAULT_CHANNELS):
+                 channels=DEFAULT_CHANNELS, spatial=False):
         self.source = _source(source)
         self.window_ms = _positive_int(window_ms, "window_ms")
         self.settle_ms = _settle(settle_ms)
@@ -53,6 +57,9 @@ class MicroHalMic(Source):
         self.channels = _positive_int(channels, "channels")
         if self.channels > 4:
             raise WwError("channels не может быть больше 4")
+        self.spatial = bool(spatial)
+        if self.spatial:
+            self.channels = SPATIAL_CHANNELS
         self._stream = stream
         self._opened = False
 
@@ -109,6 +116,8 @@ class MicroHalMic(Source):
             raise WwError("микрофон не открыт")
         try:
             data = self._stream.read()
+            if self.spatial:
+                data = front_minus_rear(self._stream.read_raw())
         except WwError:
             raise
         except Exception as exc:
@@ -124,6 +133,7 @@ class MicroHalMic(Source):
             "rate": self.rate,
             "channels": self.channels,
             "window_ms": self.window_ms,
+            "spatial": self.spatial,
         }
 
     def close(self):

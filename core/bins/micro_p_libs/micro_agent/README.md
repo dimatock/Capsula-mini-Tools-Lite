@@ -4,7 +4,7 @@
 слушает ключевую фразу, записывает вопрос, получает ответ, озвучивает
 его и управляет дисплеем, кольцом, музыкой и железом.
 
-Версия 0.1.54.
+Версия 0.1.55.
 
 ## Что умеет
 
@@ -151,7 +151,7 @@
 | Секция | Что задаёт |
 |---|---|
 | `agent` | частоту цикла, длину фразы, источник микрофона, диалог и возрастной режим |
-| `ww` | модель ключевого слова, порог срабатывания, окно и паузу |
+| `ww` | модель ключевого слова, порог срабатывания, окно, паузу и микрофоны во время радио |
 | `asr` | движок распознавания, порог речи, тишину и минимальную длину фразы |
 | `llm` | движок, файл промпта, срок сессии, число ходов и параметры ответа |
 | `tts` | движок, голос, эмоцию, частоту и кеш |
@@ -212,7 +212,7 @@ LLM агент слушает следующий вопрос; выход - по
 | Секция | Значения по умолчанию |
 |---|---|
 | `agent` | `tick_ms=10`, `max_utterance=25.0`, `mic_source=mics`, `dialog=true`, `age_limit=120` |
-| `ww` | `model=/home/microp/micro_ww/models/алиса.json`, `threshold=0.7`, `window=5`, `cooldown_ms=1000` |
+| `ww` | `model=/home/microp/micro_ww/models/алиса.json`, `threshold=0.7`, `window=5`, `cooldown_ms=1000`, `music_mic=speex` |
 | `asr` | `engine=yandexv1`, `threshold_db=-55`, `min_speech=0.13`, `silence=1.5` |
 | `llm` | `engine=openai`, `system_file=/home/system.txt`, `session_ttl_seconds=600`, `max_turns=6`, `max_chars=4000`, `max_tokens=650`, `temperature=0.7`, `thinking=false` |
 | `tts` | `engine=piper`, `voice=ru_RU-ruslan-medium`, `host=192.168.88.63`, `port=5000`, `sample_rate=22050`, `cache=false` |
