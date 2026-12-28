@@ -73,13 +73,16 @@ DEFAULTS = {
         "timeout_ms": "10000",
     },
     "tts": {
-        "engine": "yandexv1",
-        "voice": "jane",
+        "engine": "piper",
+        "voice": "ru_RU-ruslan-medium",
+        "host": "192.168.88.63",
+        "port": "5000",
+        "timeout_ms": "15000",
         "cache": "false",
         "emotion": "neutral",
         "speed": "1.0",
         "lang": "ru-RU",
-        "sample_rate": "16000",
+        "sample_rate": "22050",
     },
     "audio": {
         "bt_alias": "Capsula Mini",
@@ -143,6 +146,8 @@ INT_KEYS = {
     ("weather", "timeout_ms"): (1000, 120000),
     ("memory", "timeout_ms"): (1000, 120000),
     ("tts", "sample_rate"): (8000, 48000),
+    ("tts", "port"): (1, 65535),
+    ("tts", "timeout_ms"): (1000, 120000),
     ("keys", "debounce_ms"): (0, 1000),
     ("keys", "hold_ms"): (0, 10000),
     ("keys", "click_ms"): (0, 5000),
@@ -179,7 +184,7 @@ BOOL_KEYS = (
     ("player", "enabled"),
 )
 CHOICES = {
-    ("tts", "sample_rate"): ("8000", "16000", "48000"),
+    ("tts", "sample_rate"): ("8000", "16000", "22050", "48000"),
     ("tts", "emotion"): ("neutral", "good", "evil"),
 }
 

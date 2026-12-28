@@ -1030,23 +1030,31 @@ def build_ui(settings):
 
 
 TTS_EMOTIONS = ("neutral", "good", "evil")
-TTS_RATES = (8000, 16000, 48000)
+TTS_RATES = (8000, 16000, 22050, 48000)
 
 
 def build_tts_options(settings):
     """Параметры движка синтеза из настроек `[tts]`."""
-    emotion = (settings.get("tts", "emotion") or "neutral").strip().lower()
-    if emotion not in TTS_EMOTIONS:
-        emotion = "neutral"
     sample_rate = settings.get_int("tts", "sample_rate", 8000, 48000)
     if sample_rate not in TTS_RATES:
         sample_rate = 16000
-    return {
-        "emotion": emotion,
+    options = {
         "speed": settings.get_float("tts", "speed", 0.1, 3.0),
-        "lang": settings.get("tts", "lang") or "ru-RU",
         "sample_rate": sample_rate,
+        "timeout": settings.get_int(
+            "tts", "timeout_ms", 1000, 120000) / 1000.0,
     }
+    if (settings.get("tts", "engine") or "") == "piper":
+        options["host"] = settings.get("tts", "host") or "127.0.0.1"
+        options["port"] = settings.get_int("tts", "port", 1, 65535)
+        return options
+    options.update({
+        "emotion": (settings.get("tts", "emotion") or "neutral").strip().lower(),
+        "lang": settings.get("tts", "lang") or "ru-RU",
+    })
+    if options["emotion"] not in TTS_EMOTIONS:
+        options["emotion"] = "neutral"
+    return options
 
 
 AGE_LIMIT_TEMPLATE = (

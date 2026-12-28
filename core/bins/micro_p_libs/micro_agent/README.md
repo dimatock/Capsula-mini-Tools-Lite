@@ -176,7 +176,7 @@
 - AVRCP (`play` для телефона и переключение треков) вживую ещё не
   проверен;
 - `micro_server` и `/api/status` есть, но в `main()` не подключены;
-- Edge TTS отложен, используется `yandexv1`.
+- Edge TTS отложен, по умолчанию используется локальный `piper`.
 
 ## Технические подробности
 
@@ -208,7 +208,7 @@ LLM агент слушает следующий вопрос; выход - по
 | `ww` | `model=/home/microp/micro_ww/models/алиса.json`, `threshold=0.7`, `window=5`, `cooldown_ms=1000` |
 | `asr` | `engine=yandexv1`, `threshold_db=-55`, `min_speech=0.13`, `silence=1.5` |
 | `llm` | `engine=openai`, `system_file=/home/system.txt`, `session_ttl_seconds=600`, `max_turns=6`, `max_chars=4000`, `max_tokens=650`, `temperature=0.7`, `thinking=false` |
-| `tts` | `engine=yandexv1`, `voice=jane`, `emotion=neutral`, `sample_rate=16000`, `cache=false` |
+| `tts` | `engine=piper`, `voice=ru_RU-ruslan-medium`, `host=192.168.88.63`, `port=5000`, `sample_rate=22050`, `cache=false` |
 | `ui` | `host=127.0.0.1`, `port=8766`, яркости 80/24, `global_brightness=100`, `auto_brightness=true` |
 | `keys` | `enabled=true`, `debounce_ms=40`, `hold_ms=600`, `click_ms=350`, `combo_hold_ms=750`, `volume_step=5` |
 | `audio` | `bt_alias=Capsula Mini`, `save_ms=5000`, `last_volume=35` |

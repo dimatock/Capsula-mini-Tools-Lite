@@ -13,6 +13,7 @@
   `ru-RU-SvetlanaNeural`.
 - Yandex SpeechKit v1: голос `filipp` и другие, PCM 16 кГц без
   декодера, ключ `YANDEX_API` в `/home/.env`.
+- Локальный Piper: HTTP API, русские голоса в WAV PCM, без облачного ключа.
 - Кэшировать MP3: повторные фразы звучат без сети.
 - Играть звук по мере синтеза (потоковый вывод).
 - Ставить паузу, продолжать и останавливать озвучку.
@@ -124,6 +125,9 @@ tts.play(job)
 - `yandexv1` - Yandex SpeechKit v1, REST, PCM 16 кГц, голос `filipp`
   и другие; в [`micro_agent`](../micro_agent/README.md) используется
   по умолчанию с голосом `jane`;
+- `piper` - локальный HTTP-сервер Piper, WAV PCM 22050 Гц; настройки
+  `host`, `port`, `sample_rate`, `speed`, голос по умолчанию
+  `ru_RU-ruslan-medium`;
 - `fake` - тишина для проверок, работает без сети и по умолчанию.
 
 ```python
