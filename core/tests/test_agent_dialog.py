@@ -12,7 +12,6 @@ from micro_agent.core.state import (
     CMD_ASR_START, STATE_ASR, STATE_BASE, STATE_SPEAK, STATE_THINK,
     StateMachine)
 from micro_asr.engines.yandexv1 import YandexV1Engine
-from micro_asr.errors import AsrError
 
 
 class Speech:
@@ -98,8 +97,8 @@ class EmptySpeechTest(unittest.TestCase):
         engine = YandexV1Engine()
         self.assertEqual(engine._result(200, b'{"result": ""}'), "")
         self.assertEqual(engine._result(200, b'{"result": " ok "}'), "ok")
-        with self.assertRaises(AsrError):
-            engine._result(200, b"{}")
+        self.assertEqual(engine._result(200, b"{}"), "")
+        self.assertEqual(engine._result(200, b'{"result": null}'), "")
 
 
 if __name__ == "__main__":

@@ -1,7 +1,7 @@
 """Команды включения и выключения авто-яркости."""
 
 from micro_agent.commands.base import Command
-from micro_agent.intent import has_start, has_word, is_question
+from micro_agent.intent import has_start, is_question
 
 # Только прямые просьбы: «автояркость включена», «забыл выключить
 # автояркость» и «не включай автояркость» - не команды.
@@ -16,8 +16,9 @@ def _auto(text, words):
             or (has_start(text, ("автоматическ",))
                 and has_start(text, ("яркост",)))):
         return False
-    for word in words:
-        if has_word(text, word):
+    items = text.split()
+    for index, item in enumerate(items):
+        if item in words and items[index - 1:index] != ["не"]:
             return True
     return False
 

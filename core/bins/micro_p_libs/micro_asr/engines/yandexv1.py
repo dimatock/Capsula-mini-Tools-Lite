@@ -220,6 +220,8 @@ class YandexV1Engine(Engine):
             except Exception:
                 raise AsrError("Yandex: не разобрать ответ")
             result = data.get("result") if isinstance(data, dict) else None
+            if result is None:
+                return ""
             if not isinstance(result, str):
                 raise AsrError("Yandex: нет результата в ответе")
             # Пустая строка - шум без речи, это не ошибка.

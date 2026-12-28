@@ -5,7 +5,7 @@
 слушать, решает вызывающий код: например,
 [`micro_agent`](../micro_agent/README.md).
 
-Версия 0.2.3. Движки: `fake` (без сети) и `yandexv1` (Yandex
+Версия 0.2.4. Движки: `fake` (без сети) и `yandexv1` (Yandex
 SpeechKit, синхронный REST).
 
 ## Что умеет

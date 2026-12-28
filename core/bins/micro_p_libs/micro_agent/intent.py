@@ -28,6 +28,8 @@ def normalize(text):
 def strip_name(text, names):
     """Убрать имя помощника в начале и в конце нормализованной фразы."""
     for name in names:
+        if name and text == name:
+            return ""
         if name and text.startswith(name + " "):
             text = text[len(name) + 1:]
             break

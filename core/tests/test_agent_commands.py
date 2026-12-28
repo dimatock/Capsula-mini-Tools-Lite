@@ -9,6 +9,7 @@ from micro_agent.agent import Agent, wake_names
 from micro_agent.commands import CommandContext, parse
 from micro_agent.core import events as ev
 from micro_agent.core.events import Event
+from micro_agent.intent import normalize, strip_name
 from micro_ww.names import model_name, model_phrase
 
 
@@ -80,6 +81,11 @@ class NameTest(unittest.TestCase):
             event, _audio, _radio = self.run_text(text, "эй_железяка.json")
             self.assertIsNotNone(event, text)
             self.assertEqual(event.kind, ev.COMMAND_EXECUTED, text)
+
+    def test_bare_compound_wake_phrase(self):
+        names = tuple(normalize(name) for name in wake_names(Settings("эй_железяка.json")))
+        self.assertEqual(strip_name("эй железяка", names), "")
+        self.assertEqual(strip_name("железяка", names), "")
 
     def test_model_names(self):
         for path, name, phrase in (
@@ -166,6 +172,9 @@ class MatchTest(unittest.TestCase):
             "включи грустную",
             "мне большую, пожалуйста",
             "не включай автояркость",
+            "не включи автояркость",
+            "не выключи автояркость",
+            "покажи дату и время",
             "назови дату рождения Пушкина",
             "назови число пи",
             "что такое улыбка",
