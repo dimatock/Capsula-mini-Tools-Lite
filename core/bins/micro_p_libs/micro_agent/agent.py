@@ -6,7 +6,7 @@
 """
 
 from micro_agent.commands import CommandContext, parse as parse_command
-from micro_agent.intent import normalize as normalize_text
+from micro_agent.intent import normalize as normalize_text, strip_name
 from micro_agent.config import Config
 from micro_agent.core import events as ev
 from micro_agent.core.buttons import (
@@ -24,6 +24,7 @@ from micro_radio.text import announce_name, speech_text
 ERROR_RECOVER_MS = 5000
 ERROR_TASK = "error-recovery"
 RADIO_PLAYING_TEXT = "Сейчас радио играет"
+DEFAULT_NAMES = ("морти", "алиса")
 
 RADIO_EXCLUDE_PHRASES = (
     "исключи станцию",
@@ -140,10 +141,11 @@ def _sleep_ms(value):
 class Agent:
     """Оркестратор: модули → события → состояния → команды."""
 
-    def __init__(self, config=None, loop=None, state=None):
+    def __init__(self, config=None, loop=None, state=None, name=""):
         self.config = config if config is not None else Config()
         self.loop = loop if loop is not None else Loop()
         self.state = state if state is not None else StateMachine()
+        self.names = (normalize_text(name),) + DEFAULT_NAMES
         self.last_events = []
         self.last_commands = []
         self.handlers = {}
@@ -434,16 +436,12 @@ class Agent:
         if not hasattr(event, "kind") or event.kind != ev.UTTERANCE:
             return None
         text = event.get("text", "")
-        normalized = normalize_text(text)
-        for prefix in ("морти ", "алиса "):
-            if normalized.startswith(prefix):
-                normalized = normalized[len(prefix):]
-                break
+        normalized = strip_name(normalize_text(text), self.names)
         if normalized in CANCEL_PHRASES:
             print("CANCEL voice")
             return Event(ev.CANCEL)
         if self.command_context is not None:
-            command = parse_command(text)
+            command = parse_command(normalized)
             if command is not None:
                 print("COMMAND", command.name)
                 try:
@@ -458,7 +456,7 @@ class Agent:
                     mode = STATE_BASE
                 return Event(ev.COMMAND_EXECUTED,
                              ack=command.ack(), mode=mode)
-        return self._radio_intent(text)
+        return self._radio_intent(normalized)
 
     def handle(self, events):
         """Разобрать готовые события; вернуть команды."""
@@ -1338,7 +1336,7 @@ def main():
     state = build_state(settings)
     print("DIALOG", "on" if state.dialog else "off")
     print("AGE limit", settings.get_int("agent", "age_limit", 1, 120))
-    agent = Agent(config=config, state=state)
+    agent = Agent(config=config, state=state, name=display_name(settings))
     agent.attach(ui=ui, audio=audio, speech=speech, tts=tts,
                  assistant=assistant, network=network,
                  buttons=buttons, router=router, radio=radio)

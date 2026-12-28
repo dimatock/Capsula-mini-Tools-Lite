@@ -25,6 +25,14 @@ def normalize(text):
     return " ".join("".join(chars).split())
 
 
+def strip_name(text, names):
+    """Убрать имя помощника в начале нормализованной фразы."""
+    for name in names:
+        if name and text.startswith(name + " "):
+            return text[len(name) + 1:]
+    return text
+
+
 def has_word(text, word):
     return word in text.split()
 
