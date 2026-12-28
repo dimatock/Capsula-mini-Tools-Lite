@@ -6,7 +6,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "bins" / "micro_p_libs"))
 
 from micro_agent.agent import Agent
-from micro_agent.commands import CommandContext
+from micro_agent.commands import CommandContext, parse
 from micro_agent.core import events as ev
 from micro_agent.core.events import Event
 
@@ -62,6 +62,66 @@ class NameTest(unittest.TestCase):
     def test_question_goes_to_llm(self):
         event, _audio, _radio = self.run_text("Морти, почему небо голубое?")
         self.assertIsNone(event)
+
+
+
+class MatchTest(unittest.TestCase):
+    def check(self, cases):
+        for text, expected in cases:
+            command = parse(text)
+            self.assertEqual(command.name if command else None, expected, text)
+
+    def test_commands(self):
+        self.check((
+            ("громче", "volume.up"),
+            ("сделай погромче, я не слышу", "volume.up"),
+            ("сделай звук побольше", "volume.up"),
+            ("прибавь громкость", "volume.up"),
+            ("плюс", "volume.up"),
+            ("сделай чуть потише музыку пожалуйста", "volume.down"),
+            ("убавь звук", "volume.down"),
+            ("громкость минус", "volume.down"),
+            ("включи блютус", "bluetooth.on"),
+            ("отключи этот Bluetooth", "bluetooth.off"),
+            ("покажи дату", "date"),
+            ("какое сегодня число?", "date"),
+            ("подмигни", "face"),
+            ("улыбнись, пожалуйста", "face"),
+            ("спокойной ночи", "face"),
+            ("пора спать", "face"),
+            ("покажи грустное лицо", "face"),
+            ("покажи глаза", "face"),
+            ("включи автояркость", "auto.on"),
+            ("выключи автояркость", "auto.off"),
+        ))
+
+    def test_questions_go_to_llm(self):
+        self.check([(text, None) for text in (
+            "какое расписание у автобуса",
+            "что такое сонет",
+            "расскажи про большой театр",
+            "сколько будет два плюс три больше пяти",
+            "какое число пи",
+            "какой сегодня курс доллара",
+            "сегодняшние новости",
+            "какое завтра число",
+            "какой сегодня день недели",
+            "кто первый кандидат в президенты",
+            "почему ночью звуки громче",
+            "как включить блютус",
+            "напомни выключить блютус",
+            "поставь будильник, мне рано не спать",
+        )])
+
+    def test_every_face_is_reachable(self):
+        for text, face in (("спи", "flat"), ("подмигни", "wink"),
+                           ("улыбнись", "smile"), ("удивись", "wide"),
+                           ("грустно", "narrow"), ("покажи глаза", "eyes"),
+                           ("спокойно", "calm"), ("круглый", "round"),
+                           ("большой", "big"), ("покажи смайлик", "round"),
+                           ("покажи лицо", "round")):
+            command = parse(text)
+            self.assertEqual((command.name, command.face), ("face", face), text)
 
 
 if __name__ == "__main__":

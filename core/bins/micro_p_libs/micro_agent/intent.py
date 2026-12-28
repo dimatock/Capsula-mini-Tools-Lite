@@ -42,3 +42,29 @@ def has_any(text, words):
         if word in text:
             return True
     return False
+
+
+def has_start(text, stems):
+    """Есть ли слово, которое начинается с одной из основ."""
+    text = " " + text
+    for stem in stems:
+        if " " + stem in text:
+            return True
+    return False
+
+
+# С этих слов начинается вопрос или рассказ, а не прямая команда.
+QUESTION_WORDS = (
+    "как", "какой", "какая", "какое", "какие", "сколько", "что", "кто",
+    "где", "куда", "откуда", "когда", "почему", "зачем", "чем", "чей",
+    "расскажи", "объясни", "напомни", "запомни", "придумай", "напиши",
+)
+LEAD_WORDS = ("а", "ну", "и", "слушай", "скажи", "пожалуйста")
+
+
+def is_question(text):
+    """Начинается ли нормализованная фраза как вопрос."""
+    for word in text.split():
+        if word not in LEAD_WORDS:
+            return word in QUESTION_WORDS
+    return False
