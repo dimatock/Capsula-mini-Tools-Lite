@@ -212,7 +212,7 @@ LLM агент слушает следующий вопрос; выход - по
 | Секция | Значения по умолчанию |
 |---|---|
 | `agent` | `tick_ms=10`, `max_utterance=25.0`, `mic_source=mics`, `dialog=true`, `age_limit=120` |
-| `ww` | `model=/home/microp/micro_ww/models/алиса.json`, `threshold=0.7`, `window=5`, `cooldown_ms=1000`, `music_mic=speex`, `music_threshold=0.7`, `music_window=5` |
+| `ww` | `model=/home/microp/micro_ww/models/алиса.json`, `threshold=0.7`, `window=5`, `cooldown_ms=1000`, `music_mic=speex`, `music_threshold=0.8`, `music_window=5` |
 | `asr` | `engine=yandexv1`, `threshold_db=-55`, `min_speech=0.13`, `silence=1.5` |
 | `llm` | `engine=openai`, `system_file=/home/system.txt`, `session_ttl_seconds=600`, `max_turns=6`, `max_chars=4000`, `max_tokens=650`, `temperature=0.7`, `thinking=false` |
 | `tts` | `engine=piper`, `voice=ru_RU-ruslan-medium`, `host=192.168.88.63`, `port=5000`, `sample_rate=22050`, `cache=false` |

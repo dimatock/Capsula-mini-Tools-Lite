@@ -326,7 +326,7 @@ class SwitchTest(unittest.TestCase):
                                ("[ww]\nmusic_mic=wrong\n", "speex")):
             speech = build_speech(Settings.from_text(text))
             self.assertEqual(speech.music_mic, expected)
-            self.assertEqual(speech.music_threshold, 0.7)
+            self.assertEqual(speech.music_threshold, 0.8)
             self.assertEqual(speech.music_window, 5)
 
 

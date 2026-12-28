@@ -46,7 +46,7 @@ DEFAULTS = {
         "window": "5",
         "cooldown_ms": "1000",
         "music_mic": "speex",
-        "music_threshold": "0.7",
+        "music_threshold": "0.8",
         "music_window": "5",
     },
     "asr": {
