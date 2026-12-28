@@ -17,6 +17,18 @@ SEARCH = {
         },
     },
 }
+GET = {
+    "type": "function",
+    "function": {
+        "name": "memory_get",
+        "description": "Прочитать заметку полностью и получить текущую rev перед обновлением",
+        "parameters": {
+            "type": "object",
+            "properties": {"name": {"type": "string", "description": "Имя заметки"}},
+            "required": ["name"],
+        },
+    },
+}
 SAVE = {
     "type": "function",
     "function": {
@@ -29,6 +41,7 @@ SAVE = {
                 "title": {"type": "string", "description": "Короткое название"},
                 "description": {"type": "string", "description": "Вопрос, на который отвечает заметка"},
                 "body": {"type": "string", "description": "Сам факт, без секретов"},
+                "rev": {"type": "integer", "description": "Текущая rev существующей заметки"},
             },
             "required": ["name", "title", "description", "body"],
         },
@@ -87,11 +100,17 @@ class Memory:
     def memory_search(self, query):
         return self.call("memory_search", {"query": query, "limit": 5})
 
-    def memory_save(self, name, title, description, body):
-        return self.call("memory_save", {
+    def memory_get(self, name):
+        return self.call("memory_get", {"name": name})
+
+    def memory_save(self, name, title, description, body, rev=None):
+        arguments = {
             "name": name, "title": title, "description": description,
             "body": body, "type": "user",
-        })
+        }
+        if rev is not None:
+            arguments["rev"] = rev
+        return self.call("memory_save", arguments)
 
     def memory_forget(self, name):
         return self.call("memory_forget", {"name": name})
@@ -99,6 +118,7 @@ class Memory:
     def tools(self):
         return [
             (SEARCH, self.memory_search),
+            (GET, self.memory_get),
             (SAVE, self.memory_save),
             (FORGET, self.memory_forget),
         ]
