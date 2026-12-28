@@ -1097,6 +1097,25 @@ def age_limit_prefix(age):
     return AGE_LIMIT_TEMPLATE.format(int(age))
 
 
+WEEKDAYS = ("понедельник", "вторник", "среда", "четверг",
+            "пятница", "суббота", "воскресенье")
+MONTHS = ("января", "февраля", "марта", "апреля", "мая", "июня", "июля",
+          "августа", "сентября", "октября", "ноября", "декабря")
+MIN_YEAR = 2026
+
+
+def clock_text(now=None):
+    """Дата и время для LLM; пусто, пока часы не синхронизированы."""
+    if now is None:
+        import time
+        now = time.localtime()
+    if now[0] < MIN_YEAR:
+        return ""
+    return "Сейчас {}, {} {} {} года, {:02d}:{:02d}.".format(
+        WEEKDAYS[now[6]], now[2], MONTHS[now[1] - 1], now[0],
+        now[3], now[4])
+
+
 def build_llm(settings):
     """Создать клиент LLM по настройкам `[llm]` и `[agent] age_limit`."""
     from micro_llm import LlmClient
@@ -1123,7 +1142,8 @@ def build_llm(settings):
         ttl_ms=settings.get_int(
             "llm", "session_ttl_seconds", 1, 86400) * 1000,
         max_turns=settings.get_int("llm", "max_turns", 0, 100),
-        max_chars=settings.get_int("llm", "max_chars", 0, 100000))
+        max_chars=settings.get_int("llm", "max_chars", 0, 100000),
+        context=clock_text)
 
 
 def build_llm_options(settings):

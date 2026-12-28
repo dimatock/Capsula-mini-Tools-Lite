@@ -65,7 +65,8 @@ class ChatSession:
     def __init__(self, system="", ttl_ms=DEFAULT_TTL_MS,
                  max_turns=DEFAULT_MAX_TURNS,
                  max_chars=DEFAULT_MAX_CHARS,
-                 system_chars=DEFAULT_SYSTEM_CHARS):
+                 system_chars=DEFAULT_SYSTEM_CHARS, context=None):
+        self._context = context
         self.system = limit_text(_text(system, "system"), system_chars)
         self.ttl_ms = _int(ttl_ms, "ttl_ms", 0)
         self.max_turns = _int(max_turns, "max_turns", 0)
@@ -120,6 +121,16 @@ class ChatSession:
 
     # --- сборка запроса --------------------------------------------
 
+    def _system_text(self):
+        """Системный промпт и свежий контекст (например, дата и время)."""
+        parts = [self.system]
+        if self._context is not None:
+            try:
+                parts.append(self._context() or "")
+            except Exception as exc:
+                print("LLM context", type(exc).__name__, str(exc))
+        return one_line(" ".join(parts))
+
     def prepare(self, text, now_ms=None):
         """Сообщения для движка: system + история + новый вопрос."""
         question = _text(text, "text")
@@ -129,10 +140,9 @@ class ChatSession:
             now_ms, "now_ms", 0)
         self._expire(now_ms)
         messages = []
-        if self.system:
-            system = one_line(self.system)
-            if system:
-                messages.append({"role": "system", "content": system})
+        system = self._system_text()
+        if system:
+            messages.append({"role": "system", "content": system})
         for item in self.history():
             content = one_line(item["content"])
             if content:

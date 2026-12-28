@@ -22,7 +22,7 @@ class LlmClient:
     def __init__(self, engine=None, system="", system_file=_UNSET,
                  ttl_ms=DEFAULT_TTL_MS, max_turns=DEFAULT_MAX_TURNS,
                  max_chars=DEFAULT_MAX_CHARS, system_chars=2000,
-                 session=None):
+                 session=None, context=None):
         self.engine_spec = engine
         self.system = system
         self.system_file = (DEFAULT_SYSTEM_FILE
@@ -31,6 +31,7 @@ class LlmClient:
         self.max_turns = max_turns
         self.max_chars = max_chars
         self.system_chars = system_chars
+        self.context = context
         self._engine = None
         self._session = session
         self._opened = False
@@ -52,7 +53,8 @@ class LlmClient:
             self._session = ChatSession(
                 system=text, ttl_ms=self.ttl_ms,
                 max_turns=self.max_turns, max_chars=self.max_chars,
-                system_chars=self.system_chars)
+                system_chars=self.system_chars,
+                context=self.context)
         self._opened = True
         return self
 
