@@ -43,7 +43,7 @@ _venv/bin/python core/write_lite.py --help
 
 Without `pyusb` only `test_fw_io.py` fails. The tools import `usb` and `ubireader` lazily, so a successful import does not prove the dependencies are installed.
 
-**`write_lite.py` and `python -m fw_io write` write the speaker's NAND: never run them unless asked.** `fw_io write` has no partition allow-list and no confirmation. `write_lite.py` answers its own retry prompts with "yes" on EOF, so do not run it non-interactively.
+**`write_lite.py` and `python -m fw_io write` write the speaker's NAND: never run them unless asked.** `fw_io write` has no partition allow-list and no confirmation. `write_lite.py` answers retry prompts with "yes" on EOF, but its final write confirmation and volume-mismatch override abort on EOF.
 
 ## Host tool
 
@@ -92,7 +92,7 @@ Three supervised processes, started by `core/bins/S97micro_player.sh`, `S98micro
 - Recognized text is matched in order: cancel phrases, `commands/` registry, radio phrases, then the LLM. Direct commands match substrings, so short keywords steal ordinary questions.
 - LLM tools are `(OpenAI schema, handler)` pairs collected in `build_llm_options` (see `micro_weather`). They work only with `engine=openai` through `ask()`. Handlers should return a non-empty string.
 - A new setting goes into `DEFAULTS` and the validation tables in `settings.py`, the code that reads it (mostly `agent.py`, for radio and player `modules/radio.py`), and `core/bins/config/a_settings.ini`.
-- The system prompt is cut at 2000 characters and the shipped `system.txt` nearly fills it.
+- The system prompt is limited to 2000 characters including the age-limit prefix and assistant-name suffix; `build_llm` reduces the file's limit to make room for them.
 - A new UI mode goes into `MODES` in both `micro_ui/ring.py` and `micro_agent/modules/ui_client.py`, and into `micro_ui/core.py` as persistent or transient. A transient mode also needs `MODE_LEASE_MS` and a face in `MODE_FACES`, otherwise it fails or freezes; no test covers this.
 - Russian error texts in `micro_player` are parsed by `micro_agent/modules/radio.py`; do not reword them.
 
