@@ -44,7 +44,8 @@ def _check_header(name, value):
     return name, text
 
 
-def build_request(host, path, body=b"", headers=None, port=None):
+def build_request(host, path, body=b"", headers=None, port=None,
+                  method="POST"):
     """Собрать HTTP-запрос целиком."""
     host = _text(host, "host")
     path = _text(path, "path")
@@ -56,7 +57,7 @@ def build_request(host, path, body=b"", headers=None, port=None):
     else:
         target = "{}:{}".format(host, int(port))
     lines = [
-        "POST {} HTTP/1.1".format(path),
+        "{} {} HTTP/1.1".format(method, path),
         "Host: {}".format(target),
         "Content-Length: {}".format(len(body)),
         "Connection: close",
@@ -335,14 +336,14 @@ class Response:
 
 
 def start(host, path, body=b"", headers=None, timeout=DEFAULT_TIMEOUT,
-          secure=True, port=None, limit=MAX_RESPONSE):
+          secure=True, port=None, limit=MAX_RESPONSE, method="POST"):
     """Отправить запрос и вернуть `Response` после разбора заголовков."""
     host = _text(host, "host")
     path = _text(path, "path")
     body = _body(body)
     if port is None:
         port = DEFAULT_PORT if secure else 80
-    request = build_request(host, path, body, headers, port)
+    request = build_request(host, path, body, headers, port, method)
     sock = _connect(host, int(port), timeout)
     try:
         if secure:
@@ -368,7 +369,19 @@ def post(host, path, body=b"", headers=None, timeout=DEFAULT_TIMEOUT,
          secure=True, port=None, limit=MAX_RESPONSE):
     """Выполнить POST; вернуть `(status, headers, body)`."""
     response = start(host, path, body, headers, timeout, secure, port,
-                     limit)
+                     limit, method="POST")
+    try:
+        payload = response.read_all(limit)
+    finally:
+        response.close()
+    return response.status, response.headers, payload
+
+
+def get(host, path, headers=None, timeout=DEFAULT_TIMEOUT, secure=True,
+        port=None, limit=MAX_RESPONSE):
+    """Выполнить GET; вернуть `(status, headers, body)`."""
+    response = start(host, path, headers=headers, timeout=timeout,
+                     secure=secure, port=port, limit=limit, method="GET")
     try:
         payload = response.read_all(limit)
     finally:

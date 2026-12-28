@@ -63,6 +63,15 @@ DEFAULTS = {
         "thinking": "false",
         "timeout_ms": "20000",
     },
+    "memory": {
+        "enabled": "true",
+        "timeout_ms": "15000",
+    },
+    "weather": {
+        "enabled": "true",
+        "city": "Москва",
+        "timeout_ms": "10000",
+    },
     "tts": {
         "engine": "yandexv1",
         "voice": "jane",
@@ -109,7 +118,7 @@ DEFAULTS = {
 }
 
 SECTION_ORDER = ("agent", "network", "server", "ui", "ww", "llm",
-                 "asr", "tts", "player", "radio", "keys", "audio")
+                 "memory", "weather", "asr", "tts", "player", "radio", "keys", "audio")
 
 INT_KEYS = {
     ("agent", "tick_ms"): (1, 1000),
@@ -131,6 +140,8 @@ INT_KEYS = {
     ("llm", "max_chars"): (0, 100000),
     ("llm", "max_tokens"): (1, 384000),
     ("llm", "timeout_ms"): (1000, 120000),
+    ("weather", "timeout_ms"): (1000, 120000),
+    ("memory", "timeout_ms"): (1000, 120000),
     ("tts", "sample_rate"): (8000, 48000),
     ("keys", "debounce_ms"): (0, 1000),
     ("keys", "hold_ms"): (0, 10000),
@@ -157,6 +168,8 @@ FLOAT_KEYS = {
 }
 BOOL_KEYS = (
     ("llm", "thinking"),
+    ("weather", "enabled"),
+    ("memory", "enabled"),
     ("keys", "enabled"),
     ("agent", "dialog"),
     ("radio", "enabled"),

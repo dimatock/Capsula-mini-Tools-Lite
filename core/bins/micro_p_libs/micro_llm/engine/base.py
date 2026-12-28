@@ -7,7 +7,7 @@
 
 from micro_llm.errors import LlmError
 
-ROLES = ("system", "user", "assistant")
+ROLES = ("system", "user", "assistant", "tool")
 
 
 def check_messages(messages):
@@ -22,9 +22,15 @@ def check_messages(messages):
         if role not in ROLES:
             raise LlmError("messages: неверная роль {!r}".format(role))
         content = item.get("content")
-        if not isinstance(content, str) or not content.strip():
+        calls = item.get("tool_calls")
+        if (not isinstance(content, str) or not content.strip()) and not calls:
             raise LlmError("messages: пустой content")
-        result.append({"role": role, "content": content})
+        normalized = {"role": role, "content": content or ""}
+        if role == "tool":
+            normalized["tool_call_id"] = item.get("tool_call_id")
+        if calls:
+            normalized["tool_calls"] = calls
+        result.append(normalized)
     return result
 
 

@@ -61,6 +61,10 @@ RADIO_TRACK_PHRASES = (
     "назови песню",
 )
 RADIO_TRACK_UNKNOWN_TEXT = "Название трека не известно"
+CANCEL_PHRASES = (
+    "отмена", "отмени", "хватит", "не надо", "ничего", "выход",
+    "закончи диалог", "закончить диалог", "прекрати диалог", "стоп диалог",
+)
 RADIO_INFO_PHRASES = (
     "какое радио играет",
     "какое радио играет сейчас",
@@ -430,6 +434,14 @@ class Agent:
         if not hasattr(event, "kind") or event.kind != ev.UTTERANCE:
             return None
         text = event.get("text", "")
+        normalized = normalize_text(text)
+        for prefix in ("морти ", "алиса "):
+            if normalized.startswith(prefix):
+                normalized = normalized[len(prefix):]
+                break
+        if normalized in CANCEL_PHRASES:
+            print("CANCEL voice")
+            return Event(ev.CANCEL)
         if self.command_context is not None:
             command = parse_command(text)
             if command is not None:
@@ -913,8 +925,7 @@ class Agent:
         speech = self.services.get("speech")
         if speech is None:
             return
-        if self.state.state not in (STATE_BASE, STATE_BT_MODE, STATE_MEDIA,
-                                    STATE_SPEAK):
+        if self.state.state not in (STATE_BASE, STATE_BT_MODE, STATE_MEDIA):
             return
         wait = getattr(speech, "wait_keyword", None)
         if not callable(wait):
@@ -1108,13 +1119,29 @@ def build_llm(settings):
 
 
 def build_llm_options(settings):
-    """Параметры движка LLM из настроек `[llm]`."""
+    """Параметры движка LLM из настроек `[llm]` и `[weather]`."""
+    tools = []
+    if settings.get_bool("memory", "enabled", True):
+        from micro_memory import Memory
+        memory = Memory(timeout=settings.get_int(
+            "memory", "timeout_ms", 1000, 120000) / 1000.0)
+        tools.extend(memory.tools())
+    if settings.get_bool("weather", "enabled", True):
+        from micro_weather import Weather
+        weather = Weather(
+            city=settings.get("weather", "city") or "Москва",
+            timeout=settings.get_int(
+                "weather", "timeout_ms", 1000, 120000) / 1000.0)
+        tools.append(weather.tool())
     return {
+        "tools": tools,
         "max_tokens": settings.get_int(
             "llm", "max_tokens", 1, 384000),
         "temperature": settings.get_float(
             "llm", "temperature", 0.0, 2.0),
         "thinking": settings.get_bool("llm", "thinking", False),
+        "reasoning_effort": settings.get(
+            "llm", "reasoning_effort", "") or "",
         "timeout": settings.get_int(
             "llm", "timeout_ms", 1000, 120000) / 1000.0,
     }

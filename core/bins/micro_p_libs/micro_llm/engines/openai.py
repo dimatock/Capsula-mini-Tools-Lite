@@ -250,6 +250,7 @@ class OpenAiEngine(Engine):
         self.secure = True
         self.max_tokens = DEFAULT_MAX_TOKENS
         self.temperature = DEFAULT_TEMPERATURE
+        self.reasoning_effort = ""
         self.timeout = DEFAULT_TIMEOUT
         self.retries = 1
         self.retry_delay = DEFAULT_RETRY_DELAY
@@ -259,6 +260,8 @@ class OpenAiEngine(Engine):
         self._api_key = None
         self._config_error = None
         self._transport = http
+        self._tools = []
+        self._handlers = {}
 
     def open(self, model=None, **options):
         self.last_error = None
@@ -277,12 +280,22 @@ class OpenAiEngine(Engine):
                 "temperature", 0, 2)
             self.timeout = _number(
                 options.get("timeout", DEFAULT_TIMEOUT), "timeout", 1, 120)
+            self.reasoning_effort = str(
+                options.get("reasoning_effort") or "").strip()
             self.retries = _integer(
                 options.get("retries", 1), "retries", 0, 5)
             self.retry_delay = _number(
                 options.get("retry_delay", DEFAULT_RETRY_DELAY),
                 "retry_delay", 0, 10)
             self._transport = options.get("transport") or http
+            self._tools = []
+            self._handlers = {}
+            for definition, handler in options.get("tools") or []:
+                name = definition.get("function", {}).get("name")
+                if not name or not callable(handler):
+                    raise LlmError("tools: нужны описание и обработчик")
+                self._tools.append(definition)
+                self._handlers[name] = handler
         except LlmError as exc:
             self._config_error = _failure(exc)
             return self
@@ -327,6 +340,7 @@ class OpenAiEngine(Engine):
         return {
             "stream": True,
             "system": True,
+            "tools": True,
         }
 
     def model(self):
@@ -336,13 +350,18 @@ class OpenAiEngine(Engine):
         return "{}:{}:{}".format(self.name, self.version, self.model_name)
 
     def _payload(self, messages):
-        return {
+        payload = {
             "model": self.model_name,
             "messages": messages,
             "stream": False,
             "max_tokens": self.max_tokens,
             "temperature": self.temperature,
         }
+        if self.reasoning_effort:
+            payload["reasoning_effort"] = self.reasoning_effort
+        if self._tools:
+            payload["tools"] = self._tools
+        return payload
 
     def _answer(self, status, body):
         if status == 200:
@@ -361,10 +380,15 @@ class OpenAiEngine(Engine):
             finish = choice.get("finish_reason")
             self.last_finish = finish
             self.last_usage = data.get("usage")
-            if not isinstance(content, str) or not content.strip():
+            calls = message.get("tool_calls") or []
+            if not calls and (not isinstance(content, str) or not content.strip()):
                 raise LlmError(
                     "OpenAI: пустой ответ (finish_reason={})".format(finish))
-            return content.strip()
+            return {
+                "role": "assistant",
+                "content": content or "",
+                "tool_calls": calls,
+            }
         detail = _error_text(body)
         hint = _ERROR_HINTS.get(status)
         if hint:
@@ -394,6 +418,7 @@ class OpenAiEngine(Engine):
                 "Content-Type": "application/json",
             }
             attempt = 0
+            tool_rounds = 0
             while True:
                 try:
                     status, _headers, payload = self._transport.post(
@@ -411,7 +436,30 @@ class OpenAiEngine(Engine):
                     self._pause()
                     continue
                 self.calls += 1
-                return self._answer(status, payload)
+                message = self._answer(status, payload)
+                calls = message["tool_calls"]
+                if not calls:
+                    return message["content"].strip()
+                tool_rounds += 1
+                if tool_rounds > 4:
+                    raise LlmError("OpenAI: слишком много вызовов инструментов")
+                items.append(message)
+                for call in calls:
+                    function = call.get("function") or {}
+                    name = function.get("name")
+                    try:
+                        arguments = json.loads(function.get("arguments") or "{}")
+                        result = self._handlers[name](**arguments)
+                        if not isinstance(result, str):
+                            result = json.dumps(result, ensure_ascii=False)
+                    except Exception as exc:
+                        result = "Ошибка инструмента: {}".format(exc)
+                    items.append({
+                        "role": "tool",
+                        "tool_call_id": call.get("id"),
+                        "content": result,
+                    })
+                body = json.dumps(self._payload(items)).encode("utf-8")
         except LlmError as exc:
             self.last_error = _failure(exc)
             return self.last_error
