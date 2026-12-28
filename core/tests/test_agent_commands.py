@@ -5,10 +5,11 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "bins" / "micro_p_libs"))
 
-from micro_agent.agent import Agent
+from micro_agent.agent import Agent, wake_names
 from micro_agent.commands import CommandContext, parse
 from micro_agent.core import events as ev
 from micro_agent.core.events import Event
+from micro_ww.names import model_name, model_phrase
 
 
 class Audio:
@@ -17,6 +18,19 @@ class Audio:
 
     def volume_up(self):
         self.calls.append("up")
+
+
+class Ui:
+    def show_date(self, now_ms):
+        pass
+
+
+class Settings:
+    def __init__(self, model):
+        self.model = model
+
+    def get(self, section, name):
+        return self.model
 
 
 class Radio:
@@ -36,11 +50,11 @@ class Radio:
 
 
 class NameTest(unittest.TestCase):
-    def run_text(self, text, name=""):
-        agent = Agent(name=name)
+    def run_text(self, text, model="Морти.json"):
+        agent = Agent(names=wake_names(Settings(model)))
         audio = Audio()
         radio = Radio()
-        agent.command_context = CommandContext(audio=audio)
+        agent.command_context = CommandContext(audio=audio, ui=Ui())
         agent.services["radio"] = radio
         event = agent._commands_for(Event(ev.UTTERANCE, text=text))
         return event, audio, radio
@@ -51,13 +65,30 @@ class NameTest(unittest.TestCase):
         self.assertEqual(audio.calls, ["up"])
 
     def test_radio_after_name(self):
-        for text in ("Морти, включи радио", "включи радио"):
+        for text in ("Морти, включи радио", "включи радио",
+                     "включи радио, Морти"):
             _event, _audio, radio = self.run_text(text)
             self.assertEqual(radio.started, ["Джаз"], text)
 
     def test_name_from_wake_model(self):
-        event, _audio, _radio = self.run_text("Умка, отмена", name="Умка")
+        event, _audio, _radio = self.run_text("Умка, отмена", "/home/умка.json")
         self.assertEqual(event.kind, ev.CANCEL)
+
+    def test_compound_wake_phrase(self):
+        for text in ("Эй, Железяка, покажи дату", "Железяка, покажи дату",
+                     "покажи дату"):
+            event, _audio, _radio = self.run_text(text, "эй_железяка.json")
+            self.assertIsNotNone(event, text)
+            self.assertEqual(event.kind, ev.COMMAND_EXECUTED, text)
+
+    def test_model_names(self):
+        for path, name, phrase in (
+                ("/m/эй_железяка.json", "Железяка", "эй железяка"),
+                ("hey_jarvis.tflite", "Jarvis", "hey jarvis"),
+                ("/m/20261228135801_Морти.json", "Морти", "Морти"),
+                ("", "", ""), (None, "", "")):
+            self.assertEqual((model_name(path), model_phrase(path)),
+                             (name, phrase), path)
 
     def test_question_goes_to_llm(self):
         event, _audio, _radio = self.run_text("Морти, почему небо голубое?")
@@ -93,6 +124,19 @@ class MatchTest(unittest.TestCase):
             ("покажи глаза", "face"),
             ("включи автояркость", "auto.on"),
             ("выключи автояркость", "auto.off"),
+            ("включи, пожалуйста, автояркость", "auto.on"),
+            ("отключи автоматическую яркость", "auto.off"),
+            ("автояркость вкл", "auto.on"),
+            ("выведи дату", "date"),
+            ("назови дату", "date"),
+            ("подскажи, какое сегодня число", "date"),
+            ("покажи дату на экран", "date"),
+            ("покажи-ка дату", "date"),
+            ("слушай, покажи дату", "date"),
+            ("можешь показать дату", "date"),
+            ("включи автояркость, а то ничего не видно", "auto.on"),
+            ("что-то темно, включи автояркость", "auto.on"),
+            ("что-то тихо, сделай громче", "volume.up"),
         ))
 
     def test_questions_go_to_llm(self):
@@ -111,11 +155,37 @@ class MatchTest(unittest.TestCase):
             "как включить блютус",
             "напомни выключить блютус",
             "поставь будильник, мне рано не спать",
+            "как включить автояркость",
+            "что такое автояркость",
+            "почему нельзя включить автояркость",
+            "автояркость включена",
+            "можно ли выключить автояркость на айфоне",
+            "подскажи, как включить автояркость",
+            "я забыл выключить автояркость",
+            "можно ли включить блютус",
+            "включи грустную",
+            "мне большую, пожалуйста",
+            "не включай автояркость",
+            "назови дату рождения Пушкина",
+            "назови число пи",
+            "что такое улыбка",
+            "расскажи про улыбку Джоконды",
+            "удивительно",
+            "больше",
         )])
 
     def test_every_face_is_reachable(self):
         for text, face in (("спи", "flat"), ("подмигни", "wink"),
                            ("улыбнись", "smile"), ("удивись", "wide"),
+                           ("покажи улыбку", "smile"), ("улыбки", "smile"),
+                           ("улыбнитесь", "smile"), ("улыбайся", "smile"),
+                           ("подмигните", "wink"), ("спите", "flat"),
+                           ("сделай удивлённое лицо", "wide"),
+                           ("удиви меня", "wide"), ("широко", "big"),
+                           ("улыбнись широко", "smile"),
+                           ("подмигни ещё раз", "wink"),
+                           ("ладно, спокойной ночи", "flat"),
+                           ("покажи большие глаза", "big"),
                            ("грустно", "narrow"), ("покажи глаза", "eyes"),
                            ("спокойно", "calm"), ("круглый", "round"),
                            ("большой", "big"), ("покажи смайлик", "round"),

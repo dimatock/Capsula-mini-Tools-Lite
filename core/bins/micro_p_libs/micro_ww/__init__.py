@@ -5,12 +5,12 @@ from micro_ww.engines.base import Engine
 from micro_ww.engines.registry import available_engines, register_engine
 from micro_ww.errors import WwError
 from micro_ww.manifest import Manifest
-from micro_ww.names import model_name
+from micro_ww.names import model_name, model_phrase
 from micro_ww.sources.base import Source
 from micro_ww.window import ProbabilityWindow
 from micro_ww.ww import WakeWord
 
-__version__ = "0.1.1"
+__version__ = "0.1.2"
 
 __all__ = [
     "Config",
@@ -18,6 +18,7 @@ __all__ = [
     "Manifest",
     "ProbabilityWindow",
     "model_name",
+    "model_phrase",
     "Source",
     "WakeWord",
     "WwError",

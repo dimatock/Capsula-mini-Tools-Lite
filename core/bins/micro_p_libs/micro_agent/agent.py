@@ -24,7 +24,6 @@ from micro_radio.text import announce_name, speech_text
 ERROR_RECOVER_MS = 5000
 ERROR_TASK = "error-recovery"
 RADIO_PLAYING_TEXT = "Сейчас радио играет"
-DEFAULT_NAMES = ("морти", "алиса")
 
 RADIO_EXCLUDE_PHRASES = (
     "исключи станцию",
@@ -141,11 +140,11 @@ def _sleep_ms(value):
 class Agent:
     """Оркестратор: модули → события → состояния → команды."""
 
-    def __init__(self, config=None, loop=None, state=None, name=""):
+    def __init__(self, config=None, loop=None, state=None, names=()):
         self.config = config if config is not None else Config()
         self.loop = loop if loop is not None else Loop()
         self.state = state if state is not None else StateMachine()
-        self.names = (normalize_text(name),) + DEFAULT_NAMES
+        self.names = [normalize_text(name) for name in names]
         self.last_events = []
         self.last_commands = []
         self.handlers = {}
@@ -1088,6 +1087,17 @@ def display_name(settings):
         return ""
 
 
+def wake_names(settings):
+    """Как могут назвать помощника: вся ключевая фраза и короткое имя."""
+    try:
+        from micro_ww.names import model_phrase
+        phrase = model_phrase(settings.get("ww", "model") or "")
+    except Exception as exc:
+        print("NAME", type(exc).__name__, str(exc))
+        phrase = ""
+    return (phrase, display_name(settings))
+
+
 def age_limit_prefix(age):
     """Блок про детей для промпта; пусто - ограничения нет."""
     if age is None or age >= 18:
@@ -1336,7 +1346,7 @@ def main():
     state = build_state(settings)
     print("DIALOG", "on" if state.dialog else "off")
     print("AGE limit", settings.get_int("agent", "age_limit", 1, 120))
-    agent = Agent(config=config, state=state, name=display_name(settings))
+    agent = Agent(config=config, state=state, names=wake_names(settings))
     agent.attach(ui=ui, audio=audio, speech=speech, tts=tts,
                  assistant=assistant, network=network,
                  buttons=buttons, router=router, radio=radio)

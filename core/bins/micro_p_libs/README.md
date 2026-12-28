@@ -21,7 +21,7 @@
 | Пакет | Версия | Что делает |
 |---|---:|---|
 | [`micro_hal`](micro_hal/README.md) | 0.2.6 | доступ к железу: дисплей, кольцо, кнопки, свет, NTP, громкость, микрофоны, динамик, Bluetooth, Wi-Fi |
-| [`micro_ww`](micro_ww/README.md) | 0.1.1 | локальное распознавание ключевой фразы без сети |
+| [`micro_ww`](micro_ww/README.md) | 0.1.2 | локальное распознавание ключевой фразы без сети |
 | [`micro_asr`](micro_asr/README.md) | 0.2.3 | распознавание речи через Yandex SpeechKit, запись с микрофона и отмена записи |
 | [`micro_tts`](micro_tts/README.md) | 0.4.0 | синтез речи (Edge TTS), MP3-плеер и кэш |
 | [`micro_llm`](micro_llm/README.md) | 0.1.5 | ответы через DeepSeek, OpenAI-совместимый сервис или `fake` |

@@ -29,20 +29,29 @@ def _capitalize(text):
     return upper + text[1:]
 
 
-def model_name(path):
-    """Имя из пути к модели; пустая строка, если не разобрать."""
+def _parts(path):
+    """Куски имени файла модели между `_`, без папки и расширения."""
     if not isinstance(path, str):
-        return ""
-    text = path.strip().replace("\\", "/")
-    if not text:
-        return ""
-    name = text.split("/")[-1]
+        return []
+    name = path.strip().replace("\\", "/").split("/")[-1]
     lower = name.lower()
     for suffix in _SUFFIXES:
         if lower.endswith(suffix):
             name = name[:-len(suffix)]
             break
-    word = name.split("_")[-1].strip()
-    if not word:
-        return ""
-    return _capitalize(word)
+    return [part.strip() for part in name.split("_")]
+
+
+def model_name(path):
+    """Имя из пути к модели; пустая строка, если не разобрать."""
+    parts = _parts(path)
+    return _capitalize(parts[-1]) if parts else ""
+
+
+def model_phrase(path):
+    """Вся ключевая фраза: `эй_железяка.json` - «эй железяка».
+
+    Числовой префикс обучения (`20261228135801_Морти`) не входит.
+    """
+    return " ".join(part for part in _parts(path)
+                    if part and not part.isdigit())

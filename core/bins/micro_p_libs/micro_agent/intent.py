@@ -26,10 +26,14 @@ def normalize(text):
 
 
 def strip_name(text, names):
-    """Убрать имя помощника в начале нормализованной фразы."""
+    """Убрать имя помощника в начале и в конце нормализованной фразы."""
     for name in names:
         if name and text.startswith(name + " "):
-            return text[len(name) + 1:]
+            text = text[len(name) + 1:]
+            break
+    for name in names:
+        if name and text.endswith(" " + name):
+            return text[:-len(name) - 1]
     return text
 
 
@@ -53,18 +57,42 @@ def has_start(text, stems):
     return False
 
 
+def only_words(text, words, stems, helpers):
+    """Вся фраза - искомые слова (или их основы) и вспомогательные."""
+    found = False
+    for item in text.split():
+        if item in words or has_start(item, stems):
+            found = True
+        elif item not in helpers:
+            return False
+    return found
+
+
+# Слова, которые не меняют смысл короткой команды.
+FILLERS = (
+    "а", "ну", "и", "ка", "же", "ты", "мне", "нам", "нас", "у", "на",
+    "еще", "раз", "теперь", "сейчас", "давай", "можешь", "слушай", "ладно",
+    "пожалуйста", "покажи", "показать", "экран", "экране", "дисплей",
+    "дисплее",
+)
+
 # С этих слов начинается вопрос или рассказ, а не прямая команда.
 QUESTION_WORDS = (
     "как", "какой", "какая", "какое", "какие", "сколько", "что", "кто",
     "где", "куда", "откуда", "когда", "почему", "зачем", "чем", "чей",
     "расскажи", "объясни", "напомни", "запомни", "придумай", "напиши",
 )
-LEAD_WORDS = ("а", "ну", "и", "слушай", "скажи", "пожалуйста")
+LEAD_WORDS = ("а", "ну", "и", "слушай", "скажи", "подскажи", "пожалуйста")
 
 
 def is_question(text):
-    """Начинается ли нормализованная фраза как вопрос."""
-    for word in text.split():
+    """Похожа ли нормализованная фраза на вопрос."""
+    words = text.split()
+    if "ли" in words:
+        return True
+    for index, word in enumerate(words):
         if word not in LEAD_WORDS:
-            return word in QUESTION_WORDS
+            # «Что-то тихо, сделай громче» - не вопрос.
+            return (word in QUESTION_WORDS
+                    and words[index + 1:index + 2] != ["то"])
     return False
