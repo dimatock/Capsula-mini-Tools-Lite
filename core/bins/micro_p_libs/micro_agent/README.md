@@ -4,7 +4,7 @@
 слушает ключевую фразу, записывает вопрос, получает ответ, озвучивает
 его и управляет дисплеем, кольцом, музыкой и железом.
 
-Версия 0.1.55.
+Версия 0.1.56.
 
 ## Что умеет
 
@@ -212,7 +212,7 @@ LLM агент слушает следующий вопрос; выход - по
 | Секция | Значения по умолчанию |
 |---|---|
 | `agent` | `tick_ms=10`, `max_utterance=25.0`, `mic_source=mics`, `dialog=true`, `age_limit=120` |
-| `ww` | `model=/home/microp/micro_ww/models/алиса.json`, `threshold=0.7`, `window=5`, `cooldown_ms=1000`, `music_mic=speex` |
+| `ww` | `model=/home/microp/micro_ww/models/алиса.json`, `threshold=0.7`, `window=5`, `cooldown_ms=1000`, `music_mic=speex`, `music_threshold=0.7`, `music_window=5` |
 | `asr` | `engine=yandexv1`, `threshold_db=-55`, `min_speech=0.13`, `silence=1.5` |
 | `llm` | `engine=openai`, `system_file=/home/system.txt`, `session_ttl_seconds=600`, `max_turns=6`, `max_chars=4000`, `max_tokens=650`, `temperature=0.7`, `thinking=false` |
 | `tts` | `engine=piper`, `voice=ru_RU-ruslan-medium`, `host=192.168.88.63`, `port=5000`, `sample_rate=22050`, `cache=false` |
@@ -248,7 +248,8 @@ age_limit=10
 
 Логи лежат в `/home/microp/logs/ГГГГММДД-ЧЧММСС-agent.log`; ротатор -
 `log.py`, ограничения 128 КБ на файл и 2 МБ на каталог. Полезные
-строки: `WAKE`, `ASR:`, `SPEAK`, `COMMAND`, `DIALOG ask/end`,
+строки: `WAKE 0.97` (среднее по окну), `WW stats` (что слышит модель,
+см. README `micro_ww`), `ASR:`, `SPEAK`, `COMMAND`, `DIALOG ask/end`,
 `VOLUME restore/save`, `RADIO failed <станция> <ошибка> <error_kind>`,
 `RECOVER`.
 

@@ -46,6 +46,8 @@ DEFAULTS = {
         "window": "5",
         "cooldown_ms": "1000",
         "music_mic": "speex",
+        "music_threshold": "0.7",
+        "music_window": "5",
     },
     "asr": {
         "engine": "yandexv1",
@@ -138,6 +140,7 @@ INT_KEYS = {
     ("ui", "global_brightness"): (0, 100),
     ("ui", "date_seconds"): (1, 3600),
     ("ww", "window"): (1, 1000),
+    ("ww", "music_window"): (1, 1000),
     ("ww", "cooldown_ms"): (0, None),
     ("llm", "session_ttl_seconds"): (1, 86400),
     ("llm", "max_turns"): (0, 100),
@@ -166,6 +169,7 @@ INT_KEYS = {
 FLOAT_KEYS = {
     ("agent", "max_utterance"): (0.1, 120.0),
     ("ww", "threshold"): (0.0, 1.0),
+    ("ww", "music_threshold"): (0.01, 1.0),
     ("llm", "temperature"): (0.0, 2.0),
     ("asr", "threshold_db"): (-120.0, 0.0),
     ("asr", "min_speech"): (0.01, 10.0),

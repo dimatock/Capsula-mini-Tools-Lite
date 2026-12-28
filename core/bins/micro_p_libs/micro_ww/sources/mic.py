@@ -126,6 +126,11 @@ class MicroHalMic(Source):
             raise WwError("микрофон вернул не bytes")
         return bytes(data)
 
+    def level(self):
+        """dBFS последнего окна или None."""
+        getter = getattr(self._stream, "level", None)
+        return getter() if callable(getter) else None
+
     def info(self):
         return {
             "name": self.name,

@@ -19,6 +19,16 @@ STATE_ERROR = "error"
 
 DEFAULT_STEP_MS = 10
 
+# `libc_mic.so` держит в очереди 4 окна, остальное Pulse молча теряет.
+QUEUE_WINDOWS = 4
+# Чтение дольше этого - очередь была пуста, отставания нет.
+BLOCKED_MS = 4
+# Дольше не читали - слушать и не собирались (ответ, пауза), это не потеря.
+PAUSE_MS = 2000
+# Потери считаются по отрезкам такой длины, чтобы неровная подача звука
+# порциями не сходила за потерю.
+LOSS_BLOCK_MS = 1000
+
 
 def _now_ms():
     try:
@@ -67,6 +77,14 @@ class WakeWord:
         self._step_ms = DEFAULT_STEP_MS
         self._last_event = None
         self._error = None
+        self._start_ms = None
+        self._last_ms = 0
+        self._read_ms = 0
+        self._base_ms = None
+        self._block_ms = None
+        self._behind_ms = 0
+        self._caught_up = True
+        self._clear_stats()
 
     # --- служебное -------------------------------------------------
 
@@ -94,6 +112,9 @@ class WakeWord:
         info = engine.info() if hasattr(engine, "info") else {}
         self._step_ms = int(info.get("step_ms", DEFAULT_STEP_MS) or
                             DEFAULT_STEP_MS)
+        self._make_window()
+
+    def _make_window(self):
         cutoff = self.config.threshold
         if cutoff is None:
             if self._manifest is not None:
@@ -135,6 +156,10 @@ class WakeWord:
             self._frames += 1
             now_ms = self._frames * self._step_ms
             result = self._window.push(value, now_ms=now_ms)
+            if value > self._peak:
+                self._peak = value
+            if result["full"] and result["average"] > self._best:
+                self._best = result["average"]
             if not result["detected"]:
                 continue
             word = (self._manifest.wake_word
@@ -152,6 +177,75 @@ class WakeWord:
             return event
         return None
 
+    # --- потери и статистика ---------------------------------------
+
+    def _clear_stats(self):
+        self._best = 0.0
+        self._peak = 0.0
+        self._level = None
+        self._lost_ms = 0
+
+    def _account(self, before, after, size):
+        """Сколько звука пропало: прошедшее время против прочитанного.
+
+        Отставание внутри отрезка скачет из-за очереди и порций, поэтому
+        сравниваются наименьшие значения соседних отрезков.
+        """
+        window = size * 1000 // (2 * self.config.sample_rate)
+        self._caught_up = after - before >= BLOCKED_MS
+        pause = before - self._last_ms > PAUSE_MS
+        self._last_ms = after
+        if self._start_ms is None or pause:
+            self._start_ms = after
+            self._read_ms = 0
+            self._base_ms = None
+            self._block_ms = after
+            self._behind_ms = 0
+            return
+        self._read_ms += window
+        behind = after - self._start_ms - self._read_ms
+        if behind < self._behind_ms or self._block_ms is None:
+            self._behind_ms = behind
+        if self._block_ms is None:
+            self._block_ms = after
+        if after - self._block_ms < LOSS_BLOCK_MS:
+            return
+        if self._base_ms is not None:
+            lost = self._behind_ms - self._base_ms
+            if lost >= window:
+                self._lost_ms += lost
+        self._base_ms = self._behind_ms
+        self._block_ms = None
+
+    def _read(self):
+        before = _now_ms()
+        pcm = self._source.read()
+        self._account(before, _now_ms(), len(pcm))
+        getter = getattr(self._source, "level", None)
+        level = getter() if callable(getter) else None
+        if level is not None and (self._level is None
+                                  or level > self._level):
+            self._level = level
+        return pcm
+
+    def take_stats(self):
+        """Лучшее с прошлого вызова: оценки, громкость и потери."""
+        result = {"best": self._best, "peak": self._peak,
+                  "level": self._level, "lost_ms": self._lost_ms}
+        self._clear_stats()
+        return result
+
+    def tune(self, threshold=None, window=None):
+        """Сменить порог и окно; None - из манифеста модели."""
+        config = self.config
+        self.config = Config(
+            engine=config.engine, model=config.model,
+            sample_rate=config.sample_rate, threshold=threshold,
+            window=window, cooldown_ms=config.cooldown_ms,
+            engine_options=config.engine_options)
+        if self._engine is not None:
+            self._make_window()
+
     # --- запуск и прослушивание ------------------------------------
 
     def start(self):
@@ -166,6 +260,10 @@ class WakeWord:
         self._frames = 0
         self._last_event = None
         self._error = None
+        self._start_ms = None
+        self._read_ms = 0
+        self._caught_up = True
+        self._clear_stats()
         self._started = True
         self._state = STATE_LISTENING
         return self
@@ -179,10 +277,14 @@ class WakeWord:
             raise WwError("нет источника звука")
         if self._state == STATE_DETECTED:
             return None
-        return self._process(self._source.read())
+        return self._process(self._read())
 
     def listen(self, timeout=None):
-        """Блокирующий цикл до события или таймаута."""
+        """Блокирующий цикл до события или таймаута.
+
+        После таймаута дочитывается накопившаяся очередь микрофона:
+        иначе одна задержка вызывающего кода теряла бы звук.
+        """
         self._check()
         if not self._started:
             self.start()
@@ -190,12 +292,15 @@ class WakeWord:
         if timeout is not None:
             limit = _timeout_ms(timeout)
             deadline = _now_ms() + limit
+        extra = QUEUE_WINDOWS - 1
         while True:
             event = self.poll()
             if event is not None:
                 return event
             if deadline is not None and _now_ms() >= deadline:
-                return None
+                if self._caught_up or extra <= 0:
+                    return None
+                extra -= 1
 
     def feed(self, pcm):
         """Офлайн: обработать готовый PCM без источника."""

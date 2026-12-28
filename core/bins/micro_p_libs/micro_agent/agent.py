@@ -588,6 +588,8 @@ class Agent:
         except Exception as exc:
             print("BUTTONS error", type(exc).__name__, str(exc))
             return False
+        if not events:
+            return False
         try:
             actions = self.router.route(events, self._button_context())
         except Exception as exc:
@@ -683,6 +685,10 @@ class Agent:
             events = buttons.poll(self._now_ms)
         except Exception as exc:
             print("BUTTONS error", type(exc).__name__, str(exc))
+            return []
+        # `_button_context()` запускает `pactl`: делать это на каждом шаге
+        # нельзя, пока он идёт, теряется звук ключевой фразы.
+        if not events:
             return []
         actions = self.router.route(events, self._button_context())
         for action in actions:
@@ -937,7 +943,9 @@ class Agent:
                             recover_ms=ERROR_RECOVER_MS))
             return
         if event is not None:
-            print("WAKE")
+            average = event.get("average")
+            print("WAKE" if average is None
+                  else "WAKE {:.2f}".format(average))
             self.post(Event(ev.KEYWORD_DETECTED))
 
     def tick(self, now_ms):
@@ -1201,6 +1209,9 @@ def build_speech(settings, config=None):
         window=settings.get_int("ww", "window", 1, 1000),
         cooldown_ms=settings.get_int("ww", "cooldown_ms", 0),
         music_mic=settings.get("ww", "music_mic").strip().lower(),
+        music_threshold=settings.get_float(
+            "ww", "music_threshold", 0.01, 1.0),
+        music_window=settings.get_int("ww", "music_window", 1, 1000),
         mic_source=config.mic_source,
         max_seconds=config.max_utterance,
         asr_engine=settings.get("asr", "engine") or "yandexv1",
@@ -1294,7 +1305,9 @@ def main():
     print("WW threshold", speech.threshold,
           "window", speech.window,
           "cooldown", speech.cooldown_ms,
-          "music_mic", speech.music_mic)
+          "music_mic", speech.music_mic,
+          "music_threshold", speech.music_threshold,
+          "music_window", speech.music_window)
     print("ASR", speech.asr_engine,
           "threshold", speech.asr_threshold_db,
           "min_speech", speech.asr_min_speech,

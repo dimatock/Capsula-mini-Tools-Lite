@@ -5,6 +5,8 @@
 `ww` снова слушает. Библиотеки импортируются лениво.
 """
 
+import time
+
 from micro_agent.errors import AgentError
 
 DEFAULT_MODEL = "/home/microp/micro_ww/models/hey_jarvis.json"
@@ -13,6 +15,10 @@ DEFAULT_MIC_SOURCE = "mics"
 MUSIC_FRONT_REAR = "front_rear"   # передние микрофоны минус задние
 MUSIC_SPEEX = "speex"             # заводское эхоподавление
 MUSIC_MONO = "mono"               # как без музыки
+# Как часто писать в журнал, что слышит модель.
+STATS_MS = 10000
+# Без радио пишем, только если есть потери или модель почти сработала.
+STATS_BEST = 0.5
 DEFAULT_ASR_ENGINE = "yandexv1"
 DEFAULT_MAX_SECONDS = 25.0
 DEFAULT_ASR_THRESHOLD_DB = -48.0
@@ -27,6 +33,13 @@ def _max_seconds(value):
     if value <= 0:
         raise AgentError("max_seconds должен быть больше нуля")
     return value
+
+
+def _now_ms():
+    ticks = getattr(time, "ticks_ms", None)
+    if ticks is not None:
+        return int(ticks())
+    return int(time.monotonic() * 1000)
 
 
 def _number(value, name, low, high):
@@ -50,6 +63,7 @@ class Speech:
                  asr_silence=DEFAULT_ASR_SILENCE,
                  threshold=None, window=None, cooldown_ms=None,
                  music_mic=MUSIC_MONO,
+                 music_threshold=None, music_window=None,
                  ww_factory=None, asr_factory=None):
         self._ww = ww
         self._asr = asr
@@ -67,6 +81,11 @@ class Speech:
         self.window = window
         self.cooldown_ms = cooldown_ms
         self.music_mic = str(music_mic)
+        # Под радио - свои порог и окно; None - как обычно.
+        self.music_threshold = (
+            threshold if music_threshold is None else music_threshold)
+        self.music_window = window if music_window is None else music_window
+        self._stats_ms = None
         self._music = False
         self._music_failed = False
         self._ww_factory = ww_factory
@@ -142,10 +161,35 @@ class Speech:
         try:
             # Источник откроется заново в следующем wait_keyword().
             self._ww.stop()
+            self._ww.tune(
+                self.music_threshold if music else self.threshold,
+                self.music_window if music else self.window)
         except Exception as exc:
             raise AgentError("ключевое слово: {}".format(exc))
+        self._stats_ms = None
         print("WW mic", self.music_mic if music else MUSIC_MONO)
         return music
+
+    def _log_stats(self):
+        """Раз в `STATS_MS`: лучшая оценка модели, громкость, потери."""
+        now = _now_ms()
+        if self._stats_ms is None:
+            self._stats_ms = now
+            self._ww.take_stats()
+            return
+        if 0 <= now - self._stats_ms < STATS_MS:
+            return
+        self._stats_ms = now
+        stats = self._ww.take_stats()
+        if (not self._music and not stats["lost_ms"]
+                and stats["best"] < STATS_BEST):
+            return
+        level = stats["level"]
+        print("WW stats", self.music_mic if self._music else MUSIC_MONO,
+              "best {:.2f}".format(stats["best"]),
+              "peak {:.2f}".format(stats["peak"]),
+              "level", "-" if level is None else int(level),
+              "lost", stats["lost_ms"])
 
     def wait_keyword(self, timeout=None):
         """Ждать ключевую фразу; вернуть событие или None."""
@@ -162,7 +206,10 @@ class Speech:
             raise AgentError("ключевое слово: {}".format(exc))
         if event is not None:
             self._ww.stop()
-        return event
+            self._stats_ms = None
+            return event
+        self._log_stats()
+        return None
 
     def capture(self, max_seconds=None, cancel=None):
         """Записать и распознать вопрос; после - снова слушать фразу."""
@@ -265,5 +312,7 @@ class Speech:
             "window": self.window,
             "cooldown_ms": self.cooldown_ms,
             "music_mic": self.music_mic,
+            "music_threshold": self.music_threshold,
+            "music_window": self.music_window,
             "music": self._music,
         }

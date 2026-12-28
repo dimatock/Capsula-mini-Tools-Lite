@@ -1,17 +1,23 @@
+import contextlib
+import io
 import sys
 import unittest
 from array import array
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "bins" / "micro_p_libs"))
 
 from micro_agent.agent import Agent, build_speech
+from micro_agent.core.buttons import ButtonRouter
 from micro_agent.core.state import (
     STATE_BASE, STATE_BT_MODE, STATE_MEDIA, STATE_SPEAK)
 from micro_agent.errors import AgentError
+from micro_agent.modules import speech as speech_module
 from micro_agent.modules.speech import Speech
 from micro_agent.settings import Settings
+from micro_ww import ww
 from micro_ww.sources.mic import MicroHalMic
 from micro_ww.spatial import front_minus_rear
 
@@ -50,9 +56,176 @@ class MixTest(unittest.TestCase):
             self.assertEqual(mic.open().read(), pcm(expected))
 
 
+class Clock:
+    def __init__(self):
+        self.now = 1000
+
+    def __call__(self):
+        return self.now
+
+
+class QueueMic:
+    """Микрофон с очередью на 80 мс: лишнее пропадает, как в Pulse."""
+
+    def __init__(self, clock):
+        self.clock = clock
+        self.arrived = clock.now
+        self.queue = 0
+        self.dropped = 0
+
+    def open(self):
+        pass
+
+    def close(self):
+        pass
+
+    def level(self):
+        return -30.0
+
+    def _arrive(self):
+        while self.arrived + 20 <= self.clock.now:
+            self.arrived += 20
+            if self.queue < 4:
+                self.queue += 1
+            else:
+                self.dropped += 20
+
+    def read(self):
+        self._arrive()
+        if not self.queue:
+            self.clock.now = self.arrived + 20
+            self._arrive()
+        self.queue -= 1
+        return bytes(640)
+
+
+class LossTest(unittest.TestCase):
+    def listen(self, pauses, probabilities=(0.1,)):
+        clock = Clock()
+        mic = QueueMic(clock)
+        word = ww.WakeWord(engine="fake", mic=mic, threshold=0.9, window=2,
+                           engine_options={
+                               "probabilities": list(probabilities),
+                               "repeat": True})
+        with mock.patch.object(ww, "_now_ms", clock):
+            for pause in pauses:
+                self.assertIsNone(word.listen(timeout=0))
+                clock.now += pause
+        return mic, word
+
+    def test_steady_loop_loses_nothing(self):
+        mic, word = self.listen([13] * 500)
+        self.assertEqual(mic.dropped, 0)
+        self.assertEqual(word.take_stats()["lost_ms"], 0)
+
+    def test_slow_loop_catches_up(self):
+        mic, word = self.listen([55] * 500)
+        self.assertEqual(mic.dropped, 0)
+        self.assertEqual(word.take_stats()["lost_ms"], 0)
+
+    def test_loss_is_counted(self):
+        mic, word = self.listen(([13] * 50 + [500]) * 5 + [13] * 150)
+        self.assertGreater(mic.dropped, 1500)
+        self.assertAlmostEqual(
+            word.take_stats()["lost_ms"], mic.dropped, delta=100)
+
+    def test_portions_are_not_a_loss(self):
+        clock = Clock()
+        mic = QueueMic(clock)
+        arrive = mic._arrive
+
+        def portions():
+            # Звук приходит сразу по 80 мс.
+            if clock.now - mic.arrived >= 80:
+                arrive()
+
+        def read():
+            portions()
+            if not mic.queue:
+                clock.now = mic.arrived + 80
+                portions()
+            mic.queue -= 1
+            return bytes(640)
+
+        mic.read = read
+        word = ww.WakeWord(engine="fake", mic=mic, threshold=0.9, window=2,
+                           engine_options={"probabilities": [0.1],
+                                           "repeat": True})
+        with mock.patch.object(ww, "_now_ms", clock):
+            for _ in range(500):
+                word.listen(timeout=0)
+                clock.now += 5
+        self.assertEqual(mic.dropped, 0)
+        self.assertEqual(word.take_stats()["lost_ms"], 0)
+
+    def test_constant_overload_is_counted(self):
+        # Первый и последний отрезок по секунде в счёт не входят.
+        mic, word = self.listen([150] * 200)
+        self.assertGreater(mic.dropped, 5000)
+        self.assertAlmostEqual(
+            word.take_stats()["lost_ms"], mic.dropped, delta=1000)
+
+    def test_pause_is_not_a_loss(self):
+        _mic, word = self.listen([13] * 50 + [5000] + [13] * 50)
+        self.assertEqual(word.take_stats()["lost_ms"], 0)
+
+    def test_scores_and_level(self):
+        _mic, word = self.listen([13] * 20, (0.2, 0.8, 0.6))
+        stats = word.take_stats()
+        self.assertAlmostEqual(stats["best"], 0.7)
+        self.assertAlmostEqual(stats["peak"], 0.8)
+        self.assertEqual(stats["level"], -30.0)
+        self.assertEqual(word.take_stats()["best"], 0.0)
+
+    def test_tune_changes_trigger(self):
+        _mic, word = self.listen([13] * 5, (0.6,))
+        word.tune(0.5, 3)
+        self.assertEqual(word.status()["threshold"], 0.5)
+        self.assertEqual(word.status()["window"], 3)
+        with mock.patch.object(ww, "_now_ms", _mic.clock):
+            self.assertIsNotNone(word.listen(timeout=1))
+
+
+class ButtonsTest(unittest.TestCase):
+    def test_idle_loop_does_not_ask_pulse(self):
+        calls = []
+
+        class Audio:
+            def bt_audio(self):
+                calls.append(1)
+                return False
+
+        class Buttons:
+            events = []
+
+            def poll(self, now_ms=None):
+                return self.events
+
+        agent = Agent()
+        agent.services["audio"] = Audio()
+        agent.services["buttons"] = Buttons()
+        agent.router = ButtonRouter()
+        for _ in range(100):
+            self.assertEqual(agent._poll_buttons(), [])
+            self.assertFalse(agent._poll_capture_cancel())
+        self.assertEqual(calls, [])
+        Buttons.events = [("circle", "click", 1)]
+        agent.state.state = "asr"
+        self.assertTrue(agent._poll_capture_cancel())
+        self.assertEqual(len(calls), 1)
+
+
 class WakeWord:
     def __init__(self):
         self.stops = 0
+        self.tuned = None
+        self.stats = {"best": 0.0, "peak": 0.0, "level": None, "lost_ms": 0}
+
+    def tune(self, threshold=None, window=None):
+        self.tuned = (threshold, window)
+
+    def take_stats(self):
+        return self.stats
 
     def stop(self):
         self.stops += 1
@@ -90,6 +263,40 @@ class SwitchTest(unittest.TestCase):
             speech.set_music(True)
             self.assertEqual(speech._ww_mic(), expected, mode)
 
+    def test_threshold_and_window_for_radio(self):
+        speech = self.speech(music_mic="speex", threshold=0.95, window=8,
+                             music_threshold=0.7, music_window=5)
+        speech.set_music(True)
+        self.assertEqual(speech._ww.tuned, (0.7, 5))
+        speech.set_music(False)
+        self.assertEqual(speech._ww.tuned, (0.95, 8))
+
+    def test_stats_are_logged(self):
+        speech = self.speech(music_mic="speex")
+        clock = Clock()
+
+        def printed(seconds):
+            text = io.StringIO()
+            with contextlib.redirect_stdout(text):
+                for _ in range(seconds):
+                    speech.wait_keyword(timeout=0)
+                    clock.now += 1000
+            return text.getvalue()
+
+        with mock.patch.object(speech_module, "_now_ms", clock):
+            self.assertEqual(printed(30), "")
+            speech._ww.stats = {"best": 0.412, "peak": 0.9,
+                                "level": -23.4, "lost_ms": 40}
+            self.assertEqual(
+                printed(10),
+                "WW stats mono best 0.41 peak 0.90 level -23 lost 40\n")
+            speech._ww.stats = {"best": 0.0, "peak": 0.0,
+                                "level": None, "lost_ms": 0}
+            speech.set_music(True)
+            self.assertEqual(
+                printed(21),
+                "WW stats speex best 0.00 peak 0.00 level - lost 0\n" * 2)
+
     def test_broken_source_falls_back_to_mono(self):
         speech = self.speech(music_mic="speex")
 
@@ -119,6 +326,8 @@ class SwitchTest(unittest.TestCase):
                                ("[ww]\nmusic_mic=wrong\n", "speex")):
             speech = build_speech(Settings.from_text(text))
             self.assertEqual(speech.music_mic, expected)
+            self.assertEqual(speech.music_threshold, 0.7)
+            self.assertEqual(speech.music_window, 5)
 
 
 if __name__ == "__main__":
