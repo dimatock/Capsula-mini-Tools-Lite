@@ -33,6 +33,9 @@ DEFAULT_MAX_SECONDS = 25.0
 DEFAULT_MIN_SPEECH = 0.3
 DEFAULT_THRESHOLD_DB = -45.0
 
+# Короче - промежуток между звуками, а не молчание.
+PAUSE_SECONDS = 0.2
+
 MIN_DB = -120.0
 
 FULL_SCALE = 32768.0
@@ -88,7 +91,7 @@ class SpeechDetector:
                  start_timeout=DEFAULT_START_TIMEOUT,
                  max_seconds=DEFAULT_MAX_SECONDS,
                  min_speech=DEFAULT_MIN_SPEECH,
-                 threshold_db=DEFAULT_THRESHOLD_DB):
+                 threshold_db=DEFAULT_THRESHOLD_DB, drop_db=None):
         self.rate = _integer(rate, "rate", 1, 48000)
         window_ms = _integer(window_ms, "window_ms", 1, 1000)
         self._window_samples = int(self.rate * window_ms / 1000)
@@ -103,6 +106,10 @@ class SpeechDetector:
         if threshold_db is None:
             threshold_db = DEFAULT_THRESHOLD_DB
         self._threshold = _number(threshold_db, "threshold_db", MIN_DB, 0)
+        # Тишиной считать и то, что на `drop_db` тише самой громкой речи:
+        # усиленный шум может быть выше постоянного порога.
+        self._drop = (None if drop_db is None
+                      else _number(drop_db, "drop_db", 1.0, 100.0))
         self.reset()
 
     def reset(self):
@@ -111,6 +118,7 @@ class SpeechDetector:
         self._elapsed = 0.0
         self._speech_seconds = 0.0
         self._silence_run = 0.0
+        self._loudest = MIN_DB
         self._state = "waiting"
         self._finished = False
 
@@ -125,6 +133,12 @@ class SpeechDetector:
     @property
     def speech(self):
         return self._speech_seconds >= self.min_speech
+
+    @property
+    def silent(self):
+        """Сейчас молчат: речь не начиналась или уже прервалась."""
+        return (self._state == "waiting"
+                or self._silence_run >= PAUSE_SECONDS)
 
     @property
     def elapsed(self):
@@ -171,15 +185,19 @@ class SpeechDetector:
     def _step(self, window, seconds):
         level = dbfs(window)
         self._elapsed += seconds
+        threshold = self._threshold
+        if self._drop is not None:
+            self._loudest = max(self._loudest, level)
+            threshold = max(threshold, self._loudest - self._drop)
         if self._state == "waiting":
-            if level >= self._threshold:
+            if level >= threshold:
                 self._state = "speech"
                 self._speech_seconds += seconds
                 self._silence_run = 0.0
             elif self._elapsed >= self.start_timeout:
                 self._finished = True
         elif self._state == "speech":
-            if level >= self._threshold:
+            if level >= threshold:
                 self._speech_seconds += seconds
                 self._silence_run = 0.0
             else:
