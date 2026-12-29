@@ -11,7 +11,10 @@
 2. **«Стоп» - общий выключатель.** «Морти, стоп» («выключи», «останови
    музыку», «выключи всё») выключает радио и плеер, а если звучит телефон,
    отключает Bluetooth. Голосом колонка не отвечает.
-3. **Новое в журнале:** `WAKE 0.97 level -38 confirm 0.62` - громкость
+3. **Команда без паузы (раздел 6).** Последние 5 секунд звука хранятся в
+   памяти, после «Морти» микрофон не закрывается, а распознаёт TinyASR на
+   самой колонке. По умолчанию выключено.
+4. **Новое в журнале:** `WAKE 0.97 level -38 confirm 0.62` - громкость
    слова и оценка второй модели; `WW blocked 0.96 level -84 confirm 0.03` -
    вторая модель слово не подтвердила.
 
@@ -42,11 +45,12 @@
 ```sh
 git fetch origin && git switch wake-word-over-music && git pull --ff-only
 python3 -B core/tests/test_ww_music.py
+python3 -B core/tests/test_preroll.py
 python3 -B -m unittest discover -s core/tests
 (cd core/bins/micro_p_libs && sha256sum -c SHA256SUMS | grep -v ': OK$')
 ```
 
-Ожидается: первый набор проходит, во втором без `pyusb` падает только
+Ожидается: первые два набора проходят, в третьем без `pyusb` падает только
 `test_fw_io` (11), проверка сумм ничего не печатает.
 
 ## 2. Установка
@@ -58,7 +62,8 @@ python3 -B -m unittest discover -s core/tests
 
 ```sh
 SPK=capsula@IP_КОЛОНКИ
-ssh -p 2222 $SPK 'tar cf - -C /home/microp micro_agent micro_ww' > ~/capsula-backup-6.tar
+ssh -p 2222 $SPK 'tar cf - -C /home/microp micro_agent micro_ww micro_asr micro_llm' > ~/capsula-backup-6.tar
+ssh -p 2222 $SPK 'cat /home/a_settings.ini' > ~/capsula-settings-6.ini
 tar tf ~/capsula-backup-6.tar | grep -c .
 ```
 
@@ -70,7 +75,7 @@ tar tf ~/capsula-backup-6.tar | grep -c .
 
 ```sh
 COPYFILE_DISABLE=1 tar cf - --format=ustar --exclude='micro_ww/models' \
-  -C core/bins/micro_p_libs micro_agent micro_ww |
+  -C core/bins/micro_p_libs micro_agent micro_ww micro_asr micro_llm |
   ssh -p 2222 $SPK '/etc/init.d/S99micro_agent.sh stop; tar xf - -C /home/microp; /etc/init.d/S99micro_agent.sh start'
 ```
 
@@ -80,7 +85,7 @@ COPYFILE_DISABLE=1 tar cf - --format=ustar --exclude='micro_ww/models' \
 ssh -p 2222 $SPK 'grep __version__ /home/microp/micro_agent/__init__.py /home/microp/micro_ww/__init__.py; cd /home/microp/logs; F=$(ls -t *-agent.log | head -n 1); grep -E "WW threshold|READY|ERROR" $F'
 ```
 
-Ожидается `micro_agent` 0.1.59, `micro_ww` 0.1.7, `READY` и
+Ожидается `micro_agent` 0.1.60, `micro_ww` 0.1.8, `READY` и
 `confirm_model -`: вторая модель ещё выключена.
 
 Снять нагрузку до включения, радио играет:
@@ -145,11 +150,98 @@ bash 4-install.sh --rollback
 ssh -p 2222 $SPK '/etc/init.d/S99micro_agent.sh stop; tar xf - -C /home/microp; /etc/init.d/S99micro_agent.sh start' < ~/capsula-backup-6.tar
 ```
 
+## 6. Команда без паузы и TinyASR
+
+Делать после пунктов 1-5, чтобы не смешать результаты.
+
+На стенде с синтезированными голосами команда распознана дословно в 45
+фразах из 50, а если до «Морти» играла музыка - в 42 из 50.
+
+**Известное ограничение.** Модель владельца обучена на отдельном слове.
+Если перед «Морти» говорили, ей нужно около 1,2 с тишины: на стенде тогда
+60 срабатываний из 60, при паузе 0,8 с - 46, почти без паузы - 18. После
+имени паузы не нужно почти никакой: 0,3 с хватает всегда, без паузы 45 из
+60. Пропуски посреди разговора ошибкой этого раздела не считать, только
+записать.
+
+### 6.1. Место и память
+
+```sh
+ssh -p 2222 $SPK 'df -h /home /tmp; free; ls -la /home/microp/micro_asr/models'
+```
+
+Нужно 40 МБ свободных на `/home`. Если свободной памяти (`available`, а без
+него `free` вместе с `buffers` и `cached`) меньше 110 МБ, поставить в 6.3
+`keep=false` и записать это. Если файлы модели уже лежат на колонке в
+другом месте, скопировать их оттуда.
+
+### 6.2. Модель
+
+```sh
+R=https://huggingface.co/TelegramMessenger/TinyASR/resolve/0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239/models
+mkdir -p ~/tinyasr && cd ~/tinyasr
+curl -fLO $R/en-ru-uk.tzf.gz && curl -fLO $R/silero_vad.onnx.gz && gunzip -k *.gz
+ssh -p 2222 $SPK 'mkdir -p /home/microp/micro_asr/models'
+for F in en-ru-uk.tzf silero_vad.onnx; do
+  ssh -p 2222 $SPK "cat > /home/microp/micro_asr/models/$F" < $F
+done
+ssh -p 2222 $SPK 'sha256sum /home/microp/micro_asr/models/*'
+```
+
+Суммы сверить с таблицей в `core/bins/micro_p_libs/micro_asr/README.md`.
+
+### 6.3. Включение
+
+Агент переписывает `a_settings.ini`, поэтому менять файл только при
+остановленном агенте. На колонке нет `sed` и `awk`: файл править на маке.
+
+```sh
+ssh -p 2222 $SPK '/etc/init.d/S99micro_agent.sh stop >/dev/null 2>&1; cat /home/a_settings.ini' > ~/a_settings.ini
+```
+
+В секции `[asr]` файла `~/a_settings.ini` поставить `engine=tinyasr`,
+`fallback=yandexv1`, `preroll=5`, остальное не трогать. Затем:
+
+```sh
+grep -c '^\[' ~/a_settings.ini
+ssh -p 2222 $SPK 'cat > /home/a_settings.ini.new && mv /home/a_settings.ini.new /home/a_settings.ini; /etc/init.d/S99micro_agent.sh start' < ~/a_settings.ini
+```
+
+Первая команда должна напечатать больше 10, иначе файл не отправлять. В
+журнале ожидаются `ASR tinyasr … preroll 5.0 fallback yandexv1` и `READY`.
+
+### 6.4. Проверка
+
+| № | Что сделать | Что записать |
+|---|---|---|
+| 1 | «Морти, какая погода» без паузы 10 раз в тишине | сколько команд услышано целиком, строки `ASR lead`, `ASR took` |
+| 2 | «Морти, стоп» и «Морти, сделай громче» без паузы под радио, по 5 раз | то же; если запись не кончается, это `speex`: записать |
+| 3 | «Морти», молчать секунду, после сигнала вопрос, 5 раз | был ли сигнал, попал ли вопрос |
+| 4 | «Мы давно не были в Таиланде», пауза 1-2 с, «Морти, а что с погодой?», 5 раз | про Таиланд ли ответ, есть ли `ASR heard` |
+| 5 | `top` и `free` в ожидании, при разборе и под радио; радио 30 минут | свободная память, пропадал ли звук радио, `ASR fallback` |
+
+```sh
+ssh -p 2222 $SPK 'cd /home/microp/logs; grep -E "WAKE|ASR|WW blocked|COMMAND|STOP|ERROR" $(ls -t *-agent.log | head -n 1)' | tail -n 200
+```
+
+`ASR lead 5000 gap 40` - сколько звука взято до срабатывания и сколько
+миллисекунд прошло до продолжения записи. Очередь микрофона 80 мс, под радио
+240: если `gap` больше, часть команды потеряна. `ASR took load 1900 decode
+2100 wait 2150` - загрузка модели, разбор и ожидание ответа, мс.
+
+### 6.5. Откат
+
+```sh
+ssh -p 2222 $SPK '/etc/init.d/S99micro_agent.sh stop; cat > /home/a_settings.ini.new && mv /home/a_settings.ini.new /home/a_settings.ini; /etc/init.d/S99micro_agent.sh start' < ~/capsula-settings-6.ini
+```
+
+Вторая модель «Морти» при этом тоже выключится: копия снята до неё.
+
 ## Что записать в результат
 
 - коммит, станцию и громкость;
 - вывод `top` до и после включения второй модели;
-- что получилось в пунктах 1-5, строки `WAKE` и `WW blocked` дословно;
+- что получилось в пунктах 1-5 раздела 3 и раздела 6, строки `WAKE` и `WW blocked` дословно;
 - строки `failed` и `ERROR` дословно и что не проверялось.
 
 ## Четвёртый круг, 2026-12-29: потери устранены, есть ложные WAKE и дефект mono
