@@ -523,7 +523,7 @@ class Agent:
             self.on("ui", lambda data: ui.show(data.get("mode")))
         if audio is not None:
             self.services["audio"] = audio
-            self.on("ack", lambda data: audio.ack())
+            self.on("ack", lambda data: self._ack(audio))
             self.on("bt_audio", lambda data: self._bt_audio_state(audio, data))
             if callable(getattr(audio, "poll", None)):
                 self.add(audio)
@@ -624,19 +624,42 @@ class Agent:
                 return True
         return False
 
+    def _holding(self, speech):
+        """Идёт ли запись фразы, сказанной вместе с именем."""
+        holding = getattr(speech, "holding", None)
+        return callable(holding) and holding()
+
+    def _ack(self, audio):
+        # Сигнал заглушил бы команду, сказанную сразу после имени: он
+        # прозвучит из capture(), если после имени замолчали.
+        if not self._holding(self.services.get("speech")):
+            audio.ack()
+
+    def _prompt(self):
+        audio = self.services.get("audio")
+        if audio is not None:
+            try:
+                audio.ack()
+            except Exception as exc:
+                print("ACK", type(exc).__name__, str(exc))
+
     def _start_asr(self, speech):
         if self.state.dialog and self.state.state == STATE_ASR:
             print("DIALOG ask")
         # Микрофон один: сначала освобождаем его от wake word.
-        try:
-            speech.stop()
-        except Exception:
-            pass
+        holding = self._holding(speech)
+        if not holding:
+            try:
+                speech.stop()
+            except Exception:
+                pass
         # Затем переводим состояние в ASR и делаем захват с проверкой
         # отмены между окнами микрофона.
         self.post(Event(ev.ASR_STARTED))
         try:
-            text = speech.capture(cancel=self._poll_capture_cancel)
+            options = {"prompt": self._prompt} if holding else {}
+            text = speech.capture(cancel=self._poll_capture_cancel,
+                                  **options)
         except Exception as exc:
             try:
                 from micro_asr.errors import AsrCancelled
@@ -652,14 +675,24 @@ class Agent:
         if text:
             print("ASR:", text)
             print("ASR text", len(text))
-            self.post(Event(ev.UTTERANCE, text=text))
+            heard = getattr(speech, "heard", "")
+            if self.state.return_mode in (STATE_MEDIA, STATE_BT_MODE):
+                # До имени распозналась музыка, а не разговор.
+                heard = ""
+            if heard:
+                # Чужой разговор в журнал не пишем, только его длину.
+                print("ASR heard", len(heard))
+            self.post(Event(ev.UTTERANCE, text=text, heard=heard))
         else:
             print("ASR empty")
             self.post(Event(ev.UTTERANCE_EMPTY))
 
     def _think(self, assistant, data):
         try:
-            answer = assistant.ask(data.get("text", ""))
+            heard = data.get("heard")
+            text = data.get("text", "")
+            answer = (assistant.ask(text, heard=heard) if heard
+                      else assistant.ask(text))
         except Exception as exc:
             self.post(Event(ev.ERROR, message=str(exc),
                             recover_ms=ERROR_RECOVER_MS))
@@ -1228,6 +1261,14 @@ def build_state(settings):
     return StateMachine(dialog=settings.get_bool("agent", "dialog"))
 
 
+def build_asr_options(settings):
+    """Параметры движка распознавания из `[asr]`."""
+    if (settings.get("asr", "engine") or "").strip() != "tinyasr":
+        return {}
+    return {"threads": settings.get_int("asr", "threads", 1, 4),
+            "keep": settings.get_bool("asr", "keep", True)}
+
+
 def build_speech(settings, config=None):
     """Речь: `[ww]` - фраза, `[asr]` - запись вопроса, `[agent]` - предел."""
     from micro_agent.modules.speech import Speech
@@ -1251,7 +1292,11 @@ def build_speech(settings, config=None):
             "asr", "threshold_db", -120.0, 0.0),
         asr_min_speech=settings.get_float(
             "asr", "min_speech", 0.01, 10.0),
-        asr_silence=settings.get_float("asr", "silence", 0.1, 10.0))
+        asr_silence=settings.get_float("asr", "silence", 0.1, 10.0),
+        asr_fallback=settings.get("asr", "fallback"),
+        asr_options=build_asr_options(settings),
+        preroll=settings.get_float("asr", "preroll", 0.0, 10.0),
+        names=[normalize_text(name) for name in wake_names(settings)])
 
 
 def build_radio(settings):
@@ -1345,7 +1390,9 @@ def main():
     print("ASR", speech.asr_engine,
           "threshold", speech.asr_threshold_db,
           "min_speech", speech.asr_min_speech,
-          "silence", speech.asr_silence)
+          "silence", speech.asr_silence,
+          "preroll", speech.preroll,
+          "fallback", speech.asr_fallback or "-")
     tts = Tts(
         engine=settings.get("tts", "engine") or "edge",
         voice=settings.get("tts", "voice") or None,

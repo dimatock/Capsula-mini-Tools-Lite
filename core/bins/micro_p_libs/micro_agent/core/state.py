@@ -181,7 +181,8 @@ class StateMachine:
                 return self.handle(ev.Event(ev.UTTERANCE_EMPTY))
             self.state = STATE_THINK
             return [command(CMD_ASR_STOP),
-                    command(CMD_THINK, text=text)]
+                    command(CMD_THINK, text=text,
+                            heard=_get(event, "heard", ""))]
         if kind == ev.UTTERANCE_EMPTY:
             if self.state != STATE_ASR:
                 return []

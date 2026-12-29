@@ -7,6 +7,7 @@
 
 import time
 
+from micro_agent.address import cut_name, split_words
 from micro_agent.errors import AgentError
 
 DEFAULT_MODEL = "/home/microp/micro_ww/models/hey_jarvis.json"
@@ -27,6 +28,9 @@ DEFAULT_MAX_SECONDS = 25.0
 DEFAULT_ASR_THRESHOLD_DB = -48.0
 DEFAULT_ASR_MIN_SPEECH = 0.15
 DEFAULT_ASR_SILENCE = 0.8
+# Под радио звук идёт через автоусиление, и тишина бывает громче порога:
+# концом фразы считается и то, что на столько тише речи.
+MUSIC_DROP_DB = 25.0
 
 
 def _max_seconds(value):
@@ -54,8 +58,29 @@ def _number(value, name, low, high):
     return value
 
 
+class HeldMic:
+    """Уже открытый микрофон ключевой фразы как источник для `ASR`."""
+
+    def __init__(self, source):
+        self._source = source
+
+    def open(self, rate=16000, channels=1):
+        return self
+
+    def read(self, size=None):
+        return self._source.read()
+
+    def close(self):
+        return self._source.close()
+
+
 class Speech:
-    """Ключевая фраза и запись вопроса."""
+    """Ключевая фраза и запись вопроса.
+
+    С `preroll` микрофон между фразой и вопросом не закрывается, а
+    последние `preroll` секунд тоже распознаются: команду можно говорить
+    сразу после имени. Слова до имени остаются в `heard`.
+    """
 
     def __init__(self, ww=None, asr=None, model=DEFAULT_MODEL,
                  mic_source=DEFAULT_MIC_SOURCE,
@@ -68,6 +93,8 @@ class Speech:
                  music_mic=MUSIC_MONO,
                  music_threshold=None, music_window=None,
                  confirm_model=None, confirm_threshold=None,
+                 preroll=0.0, names=(), asr_fallback=None,
+                 asr_options=None,
                  ww_factory=None, asr_factory=None):
         self._ww = ww
         self._asr = asr
@@ -93,6 +120,15 @@ class Speech:
         self.confirm_model = str(confirm_model or "").strip() or None
         self.confirm_threshold = confirm_threshold
         self._confirm_error = None
+        self.preroll = _number(preroll, "preroll", 0.0, 10.0)
+        self.names = list(names)
+        self.asr_fallback = str(asr_fallback or "").strip() or None
+        self.asr_options = dict(asr_options or {})
+        self.heard = ""
+        self._held = None
+        self._held_ms = 0
+        self._held_music = False
+        self._lead = b""
         self._stats_ms = None
         self._music = False
         self._music_failed = False
@@ -118,6 +154,8 @@ class Speech:
         if self.confirm_model is not None:
             options["confirm_model"] = self.confirm_model
             options["confirm_threshold"] = self.confirm_threshold
+        if self.preroll:
+            options["preroll_ms"] = int(self.preroll * 1000)
         return WakeWord(**options)
 
     def _ww_mic(self):
@@ -131,10 +169,19 @@ class Speech:
     def _make_asr(self):
         from micro_asr import ASR
         from micro_asr.sources.mic import MicroHalMic
-        return ASR(
-            engine=self.asr_engine,
-            mic=lambda: MicroHalMic(source=self.mic_source,
-                                    settle_ms=0))
+        options = {}
+        if self.asr_fallback is not None:
+            options["fallback"] = self.asr_fallback
+        if self.asr_options:
+            options["engine_options"] = self.asr_options
+
+        def mic():
+            source, self._held = self._held, None
+            if source is not None:
+                return HeldMic(source)
+            return MicroHalMic(source=self.mic_source, settle_ms=0)
+
+        return ASR(engine=self.asr_engine, mic=mic, **options)
 
     def open(self):
         if self._opened:
@@ -151,6 +198,9 @@ class Speech:
                              else self._make_asr())
             except Exception as exc:
                 raise AgentError("micro_asr: {}".format(exc))
+        prepare = getattr(self._asr, "prepare", None)
+        if callable(prepare) and self.asr_options.get("keep"):
+            prepare()
         self._opened = True
         return self
 
@@ -233,15 +283,58 @@ class Speech:
             raise AgentError("ключевое слово: {}".format(exc))
         self._log_confirm()
         if event is not None:
-            self._ww.stop()
+            if self.preroll:
+                self._held, self._lead = self._ww.detach()
+                self._held_ms = _now_ms()
+                self._held_music = self._music
+            else:
+                self._ww.stop()
             self._stats_ms = None
             return event
         self._log_stats()
         return None
 
-    def capture(self, max_seconds=None, cancel=None):
-        """Записать и распознать вопрос; после - снова слушать фразу."""
+    def holding(self):
+        """Микрофон открыт и ждёт продолжения фразы."""
+        return self._held is not None
+
+    def _drop_held(self):
+        source, self._held = self._held, None
+        self._lead = b""
+        if source is not None:
+            try:
+                source.close()
+            except Exception:
+                pass
+
+    def _question(self, text, wake):
+        """Отделить вопрос от разговора до имени."""
+        words = getattr(self._asr, "words", None)
+        words = words() if callable(words) else None
+        if words is None:
+            return cut_name(text, self.names)
+        before, after = split_words(words, wake, self.names)
+        self.heard = before
+        return after
+
+    def _log_asr(self):
+        error = getattr(self._asr, "fallback_error", None)
+        if error is not None:
+            print("ASR fallback", self.asr_fallback + ":", error)
+            return
+        took = getattr(self._asr, "took", None)
+        took = took() if callable(took) else ""
+        if took:
+            print("ASR took", took)
+
+    def capture(self, max_seconds=None, cancel=None, prompt=None):
+        """Записать и распознать вопрос; после - снова слушать фразу.
+
+        `prompt()` - сигнал «говорите»: он нужен, только если после имени
+        замолчали, иначе заглушил бы команду.
+        """
         self._require()
+        self.heard = ""
         seconds = self.max_seconds if max_seconds is None else _max_seconds(
             max_seconds)
         options = {
@@ -252,8 +345,35 @@ class Speech:
         }
         if cancel is not None:
             options["cancel"] = cancel
+        lead = b""
         try:
-            text = self._asr.listen(**options)
+            if self._held is not None:
+                lead, self._lead = self._lead, b""
+                prompted = []
+
+                def signal():
+                    prompted.append(True)
+                    if prompt is not None:
+                        prompt()
+
+                print("ASR lead", len(lead) // 32, "gap",
+                      _now_ms() - self._held_ms)
+                extra = {"lead": lead, "prompt": signal}
+                if self._held_music:
+                    extra["drop_db"] = MUSIC_DROP_DB
+                extra.update(options)
+                text = self._asr.listen(**extra)
+                self._log_asr()
+                if text:
+                    text = self._question(text, self._asr.lead_seconds)
+                if not text and not prompted:
+                    # Сказали только имя: вопрос ещё впереди.
+                    signal()
+                    text = self._asr.listen(**options)
+                    self._log_asr()
+            else:
+                text = self._asr.listen(**options)
+                self._log_asr()
             if not text:
                 status_getter = getattr(self._asr, "status", None)
                 if callable(status_getter):
@@ -274,6 +394,7 @@ class Speech:
                 raise
             raise AgentError("распознавание: {}".format(exc))
         finally:
+            self._drop_held()
             try:
                 self._ww.start()
             except Exception:
@@ -282,6 +403,7 @@ class Speech:
     def stop(self):
         """Остановить ожидание/захват, не закрывая модули."""
         self._require()
+        self._drop_held()
         try:
             self._ww.stop()
         except Exception:
@@ -295,6 +417,7 @@ class Speech:
     def pause(self):
         """Не слушать ключевую фразу (mute)."""
         self._require()
+        self._drop_held()
         try:
             self._ww.stop()
         except Exception as exc:
@@ -315,6 +438,7 @@ class Speech:
     def close(self):
         if not self._opened:
             return True
+        self._drop_held()
         try:
             self._ww.close()
         except Exception:
@@ -345,4 +469,6 @@ class Speech:
             "music": self._music,
             "confirm_model": self.confirm_model,
             "confirm_threshold": self.confirm_threshold,
+            "preroll": self.preroll,
+            "asr_fallback": self.asr_fallback,
         }

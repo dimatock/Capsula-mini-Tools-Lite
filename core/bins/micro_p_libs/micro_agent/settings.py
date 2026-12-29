@@ -53,6 +53,10 @@ DEFAULTS = {
     },
     "asr": {
         "engine": "yandexv1",
+        "fallback": "",
+        "preroll": "0",
+        "keep": "true",
+        "threads": "4",
         "threshold_db": "-55.0",
         "min_speech": "0.13",
         "silence": "1.5",
@@ -151,6 +155,7 @@ INT_KEYS = {
     ("llm", "timeout_ms"): (1000, 120000),
     ("weather", "timeout_ms"): (1000, 120000),
     ("memory", "timeout_ms"): (1000, 120000),
+    ("asr", "threads"): (1, 4),
     ("tts", "sample_rate"): (8000, 48000),
     ("tts", "port"): (1, 65535),
     ("tts", "timeout_ms"): (1000, 120000),
@@ -177,11 +182,13 @@ FLOAT_KEYS = {
     ("asr", "threshold_db"): (-120.0, 0.0),
     ("asr", "min_speech"): (0.01, 10.0),
     ("asr", "silence"): (0.1, 10.0),
+    ("asr", "preroll"): (0.0, 10.0),
     ("tts", "speed"): (0.1, 3.0),
 }
 BOOL_KEYS = (
     ("llm", "thinking"),
     ("weather", "enabled"),
+    ("asr", "keep"),
     ("memory", "enabled"),
     ("keys", "enabled"),
     ("agent", "dialog"),

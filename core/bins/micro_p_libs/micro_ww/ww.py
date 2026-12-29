@@ -68,13 +68,19 @@ class WakeWord:
     def __init__(self, engine=None, model=None, sample_rate=None,
                  threshold=None, window=None, cooldown_ms=None,
                  engine_options=None, mic=None, confirm_model=None,
-                 confirm_threshold=None, confirm_options=None):
+                 confirm_threshold=None, confirm_options=None,
+                 preroll_ms=0):
         self.config = Config(
             engine=engine, model=model, sample_rate=sample_rate,
             threshold=threshold, window=window, cooldown_ms=cooldown_ms,
             engine_options=engine_options, confirm_model=confirm_model,
             confirm_threshold=confirm_threshold)
         self._mic = mic
+        # Последние `preroll_ms` звука: команду можно говорить без паузы.
+        self._preroll_bytes = (
+            int(preroll_ms) * self.config.sample_rate // 1000 * 2)
+        self._history = []
+        self._history_bytes = 0
         self._engine = None
         self._confirm_options = dict(confirm_options or {})
         self._confirm_engine = None
@@ -347,6 +353,12 @@ class WakeWord:
         before = _now_ms()
         pcm = self._source.read()
         self._account(before, _now_ms(), len(pcm))
+        if self._preroll_bytes:
+            self._history.append(pcm)
+            self._history_bytes += len(pcm)
+            while (self._history_bytes - len(self._history[0])
+                    >= self._preroll_bytes):
+                self._history_bytes -= len(self._history.pop(0))
         getter = getattr(self._source, "level", None)
         level = getter() if callable(getter) else None
         if level is not None and (self._level is None
@@ -358,6 +370,20 @@ class WakeWord:
             if len(self._recent) * window > WORD_MS:
                 self._recent.pop(0)
         return pcm
+
+    def detach(self):
+        """Отдать открытый источник и последние `preroll_ms` звука.
+
+        Между ключевой фразой и командой не теряется ни одного окна:
+        новый владелец сам читает источник и сам его закрывает.
+        """
+        self._check()
+        source, self._source = self._source, None
+        pcm = b"".join(self._history)
+        self._history = []
+        self._history_bytes = 0
+        self.stop()
+        return source, pcm
 
     def take_stats(self):
         """С прошлого вызова: лучшие оценки, громкость, потери и паузы.
@@ -407,6 +433,8 @@ class WakeWord:
         self._read_ms = 0
         self._caught_up = True
         self._recent = []
+        self._history = []
+        self._history_bytes = 0
         self._clear_stats()
         self._started = True
         self._state = STATE_LISTENING

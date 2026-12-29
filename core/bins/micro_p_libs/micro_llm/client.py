@@ -64,10 +64,14 @@ class LlmClient:
 
     # --- запросы ----------------------------------------------------
 
-    def ask(self, text, now_ms=None):
-        """Вопрос → ответ; история пополняется."""
+    def ask(self, text, now_ms=None, prompt=None):
+        """Вопрос → ответ; история пополняется.
+
+        `prompt` уходит в этот запрос вместо `text`, в истории остаётся
+        `text`.
+        """
         self._require()
-        messages = self._session.prepare(text, now_ms)
+        messages = self._session.prepare(prompt or text, now_ms)
         answer = clean_answer(self._engine.complete(messages))
         if getattr(self._engine, "last_error", None):
             # Ошибка озвучивается, но в историю не попадает.

@@ -4,7 +4,7 @@
 слушает ключевую фразу, записывает вопрос, получает ответ, озвучивает
 его и управляет дисплеем, кольцом, музыкой и железом.
 
-Версия 0.1.59.
+Версия 0.1.60.
 
 ## Что умеет
 
@@ -214,7 +214,7 @@ LLM агент слушает следующий вопрос; выход - по
 |---|---|
 | `agent` | `tick_ms=10`, `max_utterance=25.0`, `mic_source=mics`, `dialog=true`, `age_limit=120` |
 | `ww` | `model=/home/microp/micro_ww/models/алиса.json`, `threshold=0.7`, `window=5`, `cooldown_ms=1000`, `music_mic=speex`, `music_threshold=0.9`, `music_window=8`, `confirm_model=` (пусто), `confirm_threshold=0.05` |
-| `asr` | `engine=yandexv1`, `threshold_db=-55`, `min_speech=0.13`, `silence=1.5` |
+| `asr` | `engine=yandexv1`, `fallback=` (пусто), `preroll=0`, `keep=true`, `threads=4`, `threshold_db=-55`, `min_speech=0.13`, `silence=1.5` |
 | `llm` | `engine=openai`, `system_file=/home/system.txt`, `session_ttl_seconds=600`, `max_turns=6`, `max_chars=4000`, `max_tokens=650`, `temperature=0.7`, `thinking=false` |
 | `tts` | `engine=piper`, `voice=ru_RU-ruslan-medium`, `host=192.168.88.63`, `port=5000`, `sample_rate=22050`, `cache=false` |
 | `ui` | `host=127.0.0.1`, `port=8766`, яркости 80/24, `global_brightness=100`, `auto_brightness=true` |
@@ -226,6 +226,33 @@ LLM агент слушает следующий вопрос; выход - по
 | `radio` | `enabled=true`, `file=radio.txt`, `auto_next=true`, `announce=true`, `announce_auto=true`, `max_failures=3`, `prepare_timeout_ms=15000`, `state=radio_state.json`, `unavailable=radio_unavailable.json`, `excluded=radio_excluded.json` |
 
 Эффективная яркость UI: `base * global // 100`.
+
+### Команда сразу после имени
+
+```ini
+[asr]
+engine=tinyasr
+fallback=yandexv1
+preroll=5
+```
+
+С `preroll` агент хранит в памяти последние 5 секунд звука, а микрофон
+после «Морти» не закрывает: «Морти, а что с погодой?» можно говорить без
+паузы. Сигнал звучит, только если после имени замолчали.
+
+`tinyasr` распознаёт на самой колонке, файлы модели описаны в
+[`micro_asr`](../micro_asr/README.md). Он сообщает время слов, поэтому агент
+отделяет вопрос от разговора до имени:
+
+- команды смотрят только на слова после имени;
+- LLM получает и разговор до имени, с пометкой, что это не просьба; в
+  журнал и в историю диалога он не попадает;
+- под радио и в режиме Bluetooth слова до имени отбрасываются: это песня.
+
+Движку без времени слов, например `yandexv1`, достаётся только последняя
+секунда до срабатывания, чтобы разговор не уходил в облако. Если `tinyasr` не
+справился, запись на тех же условиях уходит движку `fallback`, а в журнале будет `ASR fallback …`. `keep=false` освобождает
+память между вопросами, но ответ на короткую команду придёт позже.
 
 ### Громкость
 
@@ -266,6 +293,7 @@ micro_agent/
   config.py        значения по умолчанию и проверки
   settings.py      чтение и запись /home/a_settings.ini
   intent.py        нормализация текста
+  address.py       где в фразе имя и что сказано после него
   log.py           ротатор логов
   core/            события, цикл, машина состояний, роутер кнопок
   modules/         звук, речь, TTS, UI-клиент, радио, клиент плеера, сеть, AP, веб, кнопки
