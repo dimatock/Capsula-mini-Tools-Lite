@@ -67,6 +67,7 @@ class Speech:
                  threshold=None, window=None, cooldown_ms=None,
                  music_mic=MUSIC_MONO,
                  music_threshold=None, music_window=None,
+                 confirm_model=None, confirm_threshold=None,
                  ww_factory=None, asr_factory=None):
         self._ww = ww
         self._asr = asr
@@ -88,6 +89,10 @@ class Speech:
         self.music_threshold = (
             threshold if music_threshold is None else music_threshold)
         self.music_window = window if music_window is None else music_window
+        # Вторая модель, без согласия которой фраза не засчитывается.
+        self.confirm_model = str(confirm_model or "").strip() or None
+        self.confirm_threshold = confirm_threshold
+        self._confirm_error = None
         self._stats_ms = None
         self._music = False
         self._music_failed = False
@@ -110,6 +115,9 @@ class Speech:
             options["window"] = self.window
         if self.cooldown_ms is not None:
             options["cooldown_ms"] = self.cooldown_ms
+        if self.confirm_model is not None:
+            options["confirm_model"] = self.confirm_model
+            options["confirm_threshold"] = self.confirm_threshold
         return WakeWord(**options)
 
     def _ww_mic(self):
@@ -196,6 +204,20 @@ class Speech:
               "away", stats["away_ms"],
               "read", stats["read_ms"])
 
+    def _log_confirm(self):
+        """Что отбросила вторая модель и почему она не работает."""
+        if self.confirm_model is None:
+            return
+        for item in self._ww.take_rejects():
+            level = item["level"]
+            print("WW blocked {:.2f}".format(item["average"]),
+                  "level", "-" if level is None else int(level),
+                  "confirm {:.2f}".format(item["confirm"]))
+        error = self._ww.confirm_error
+        if error is not None and error != self._confirm_error:
+            print("WW confirm failed:", error)
+        self._confirm_error = error
+
     def wait_keyword(self, timeout=None):
         """Ждать ключевую фразу; вернуть событие или None."""
         self._require()
@@ -209,6 +231,7 @@ class Speech:
                 self._music_failed = True
                 return None
             raise AgentError("ключевое слово: {}".format(exc))
+        self._log_confirm()
         if event is not None:
             self._ww.stop()
             self._stats_ms = None
@@ -320,4 +343,6 @@ class Speech:
             "music_threshold": self.music_threshold,
             "music_window": self.music_window,
             "music": self._music,
+            "confirm_model": self.confirm_model,
+            "confirm_threshold": self.confirm_threshold,
         }

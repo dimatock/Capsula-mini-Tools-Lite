@@ -27,6 +27,11 @@ BLOCKED_MS = 4
 PAUSE_MS = 2000
 # За сколько последних мс считать громкость сработавшей фразы.
 WORD_MS = 1000
+# Вторая модель подтверждает слово, если её среднее было не ниже порога хотя
+# бы раз за столько последних оценок (0,3 с): модели узнают слово не разом.
+CONFIRM_RECENT = 11
+# Сколько неподтверждённых слов хранить, если их никто не забирает.
+MAX_REJECTS = 10
 # Потери считаются по отрезкам такой длины, чтобы неровная подача звука
 # порциями не сходила за потерю.
 LOSS_BLOCK_MS = 1000
@@ -62,13 +67,22 @@ class WakeWord:
 
     def __init__(self, engine=None, model=None, sample_rate=None,
                  threshold=None, window=None, cooldown_ms=None,
-                 engine_options=None, mic=None):
+                 engine_options=None, mic=None, confirm_model=None,
+                 confirm_threshold=None, confirm_options=None):
         self.config = Config(
             engine=engine, model=model, sample_rate=sample_rate,
             threshold=threshold, window=window, cooldown_ms=cooldown_ms,
-            engine_options=engine_options)
+            engine_options=engine_options, confirm_model=confirm_model,
+            confirm_threshold=confirm_threshold)
         self._mic = mic
         self._engine = None
+        self._confirm_options = dict(confirm_options or {})
+        self._confirm_engine = None
+        self._confirm_window = None
+        self._confirm_recent = []
+        self._confirm_error = None
+        self._rejected = None
+        self._rejects = []
         self._source = None
         self._manifest = None
         self._window = None
@@ -116,6 +130,91 @@ class WakeWord:
         self._step_ms = int(info.get("step_ms", DEFAULT_STEP_MS) or
                             DEFAULT_STEP_MS)
         self._make_window()
+        self._open_confirm()
+
+    def _open_confirm(self):
+        """Вторая модель; не открылась - слушать одной, причина в
+        `confirm_error`."""
+        if self.config.confirm_model is None:
+            return
+        engine = None
+        try:
+            if not isinstance(self.config.engine, str):
+                raise WwError("вторая модель открывается по имени движка")
+            engine = get_engine(self.config.engine)
+            engine.open(
+                model=self.config.confirm_model,
+                sample_rate=self.config.sample_rate,
+                second=True, **self._confirm_options)
+            manifest = getattr(engine, "manifest", None)
+            self._confirm_window = ProbabilityWindow(
+                size=(manifest.sliding_window_size
+                      if manifest is not None else DEFAULT_WINDOW),
+                cutoff=self.config.confirm_threshold)
+            self._confirm_engine = engine
+        except Exception as exc:
+            self._confirm_engine = engine
+            self._drop_confirm(exc)
+
+    def _drop_confirm(self, exc=None):
+        engine, self._confirm_engine = self._confirm_engine, None
+        self._confirm_window = None
+        if exc is not None:
+            self._confirm_error = str(exc) or type(exc).__name__
+        if engine is not None:
+            try:
+                engine.close()
+            except Exception:
+                pass
+
+    def _reset_models(self):
+        self._engine.reset()
+        self._window.reset()
+        self._confirm_recent = []
+        self._rejected = None
+        if self._confirm_engine is not None:
+            try:
+                self._confirm_engine.reset()
+                self._confirm_window.reset()
+            except Exception as exc:
+                self._drop_confirm(exc)
+
+    def _confirm_push(self, pcm):
+        """Оценки второй модели; None - она не участвует."""
+        if self._confirm_engine is None:
+            return None
+        try:
+            return self._confirm_engine.push(pcm)
+        except Exception as exc:
+            self._drop_confirm(exc)
+            return None
+
+    def _confirm_best(self, value):
+        """Лучшее среднее второй модели за последние оценки."""
+        recent = self._confirm_recent
+        result = self._confirm_window.push(value, now_ms=0)
+        recent.append(result["average"] if result["full"] else 0.0)
+        if len(recent) > CONFIRM_RECENT:
+            recent.pop(0)
+        return max(recent)
+
+    def _note_rejected(self, result, confirm):
+        """Запомнить отказ: подряд идущие оценки выше порога - один."""
+        rejected = self._rejected
+        if result["reached"]:
+            if rejected is None:
+                rejected = self._rejected = {
+                    "average": 0.0, "confirm": 0.0, "level": None}
+            rejected["average"] = max(rejected["average"],
+                                      result["average"])
+            rejected["confirm"] = max(rejected["confirm"], confirm)
+            if self._recent:
+                rejected["level"] = max(self._recent)
+        elif rejected is not None:
+            self._rejects.append(rejected)
+            if len(self._rejects) > MAX_REJECTS:
+                self._rejects.pop(0)
+            self._rejected = None
 
     def _make_window(self):
         cutoff = self.config.threshold
@@ -154,17 +253,29 @@ class WakeWord:
             raise WwError("PCM должен содержать целые 16-битные сэмплы")
         if self._state == STATE_DETECTED:
             return None
-        values = self._engine.push(bytes(pcm))
-        for value in values:
+        pcm = bytes(pcm)
+        values = self._engine.push(pcm)
+        checks = self._confirm_push(pcm)
+        for index, value in enumerate(values):
             self._frames += 1
             now_ms = self._frames * self._step_ms
-            result = self._window.push(value, now_ms=now_ms)
+            confirm = None
+            if checks is not None:
+                confirm = self._confirm_best(
+                    checks[index] if index < len(checks) else 0.0)
+            result = self._window.push(
+                value, now_ms=now_ms,
+                allowed=(confirm is None
+                         or confirm >= self.config.confirm_threshold))
             if value > self._peak:
                 self._peak = value
             if result["full"] and result["average"] > self._best:
                 self._best = result["average"]
             if not result["detected"]:
+                if confirm is not None:
+                    self._note_rejected(result, confirm)
                 continue
+            self._rejected = None
             word = (self._manifest.wake_word
                     if self._manifest is not None else "wake")
             event = {
@@ -175,6 +286,7 @@ class WakeWord:
                 "frames": self._frames,
                 "time_ms": now_ms,
                 "level": max(self._recent) if self._recent else None,
+                "confirm": confirm,
             }
             self._last_event = event
             self._state = STATE_DETECTED
@@ -259,6 +371,12 @@ class WakeWord:
         self._clear_stats()
         return result
 
+    def take_rejects(self):
+        """С прошлого вызова: слова, которые не подтвердила вторая
+        модель, - `average`, `confirm` и `level`."""
+        result, self._rejects = self._rejects, []
+        return result
+
     def tune(self, threshold=None, window=None):
         """Сменить порог и окно; None - из манифеста модели."""
         config = self.config
@@ -266,7 +384,9 @@ class WakeWord:
             engine=config.engine, model=config.model,
             sample_rate=config.sample_rate, threshold=threshold,
             window=window, cooldown_ms=config.cooldown_ms,
-            engine_options=config.engine_options)
+            engine_options=config.engine_options,
+            confirm_model=config.confirm_model,
+            confirm_threshold=config.confirm_threshold)
         if self._engine is not None:
             self._make_window()
 
@@ -279,8 +399,7 @@ class WakeWord:
             return self
         self._ensure_engine()
         self._ensure_source()
-        self._engine.reset()
-        self._window.reset()
+        self._reset_models()
         self._frames = 0
         self._last_event = None
         self._error = None
@@ -338,8 +457,7 @@ class WakeWord:
         self._check()
         if self._engine is None:
             raise WwError("движок не открыт")
-        self._engine.reset()
-        self._window.reset()
+        self._reset_models()
         self._frames = 0
         self._last_event = None
         self._error = None
@@ -372,12 +490,18 @@ class WakeWord:
                     self._engine.close()
                 except Exception:
                     pass
+            self._drop_confirm()
             self._engine = None
             self._window = None
             self._closed = True
         return True
 
     # --- состояние -------------------------------------------------
+
+    @property
+    def confirm_error(self):
+        """Почему вторая модель не работает; None - ошибки не было."""
+        return self._confirm_error
 
     def status(self):
         self._check()
@@ -400,6 +524,8 @@ class WakeWord:
             "window": (self._window.size
                        if self._window is not None else None),
             "cooldown_ms": self.config.cooldown_ms,
+            "confirm": self._confirm_engine is not None,
+            "confirm_error": self._confirm_error,
             "frames": self._frames,
             "last_event": dict(self._last_event)
             if self._last_event is not None else None,

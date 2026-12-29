@@ -969,9 +969,12 @@ class Agent:
         if event is not None:
             average = event.get("average")
             level = event.get("level")
+            confirm = event.get("confirm")
             print("WAKE" if average is None
                   else "WAKE {:.2f}".format(average),
-                  "level", "-" if level is None else int(level))
+                  "level", "-" if level is None else int(level),
+                  "confirm", "-" if confirm is None
+                  else "{:.2f}".format(confirm))
             self.post(Event(ev.KEYWORD_DETECTED))
 
     def tick(self, now_ms):
@@ -1238,6 +1241,9 @@ def build_speech(settings, config=None):
         music_threshold=settings.get_float(
             "ww", "music_threshold", 0.01, 1.0),
         music_window=settings.get_int("ww", "music_window", 1, 1000),
+        confirm_model=settings.get("ww", "confirm_model"),
+        confirm_threshold=settings.get_float(
+            "ww", "confirm_threshold", 0.01, 1.0),
         mic_source=config.mic_source,
         max_seconds=config.max_utterance,
         asr_engine=settings.get("asr", "engine") or "yandexv1",
@@ -1333,7 +1339,9 @@ def main():
           "cooldown", speech.cooldown_ms,
           "music_mic", speech.music_mic,
           "music_threshold", speech.music_threshold,
-          "music_window", speech.music_window)
+          "music_window", speech.music_window,
+          "confirm_model", speech.confirm_model or "-",
+          "confirm_threshold", speech.confirm_threshold)
     print("ASR", speech.asr_engine,
           "threshold", speech.asr_threshold_db,
           "min_speech", speech.asr_min_speech,

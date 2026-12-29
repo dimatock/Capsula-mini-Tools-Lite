@@ -1,6 +1,7 @@
 import contextlib
 import io
 import sys
+import tempfile
 import unittest
 from array import array
 from pathlib import Path
@@ -17,7 +18,11 @@ from micro_agent.errors import AgentError
 from micro_agent.modules import speech as speech_module
 from micro_agent.modules.speech import Speech
 from micro_agent.settings import Settings
-from micro_ww import ww
+from micro_ww import register_engine, ww
+from micro_ww.engines import microwakeword as engine_module
+from micro_ww.engines.fake import FakeEngine
+from micro_ww.manifest import Manifest
+from micro_ww.runtime import second_library
 from micro_ww.sources.mic import MicroHalMic
 from micro_ww.spatial import front_minus_rear
 
@@ -222,6 +227,140 @@ class LossTest(unittest.TestCase):
         self.assertEqual(stats["level"], -30.0)
         self.assertEqual(word.take_stats()["best"], 0.0)
 
+    def confirmed(self, first, second, **options):
+        """Прогнать оценки двух моделей; вернуть детектор и событие."""
+        word = ww.WakeWord(
+            engine="fake", threshold=0.9, window=2,
+            engine_options={"probabilities": first},
+            confirm_model="вторая", confirm_threshold=0.5,
+            confirm_options={"probabilities": second}, **options)
+        for _ in first:
+            event = word.feed(bytes(640))
+            if event is not None:
+                return word, event
+        return word, None
+
+    def test_second_model_confirms(self):
+        first = [0.0] * 20 + [1.0] * 3 + [0.0] * 3
+        cases = (
+            # Вторая модель узнала слово чуть раньше, вместе и никогда.
+            ([0.0] * 12 + [1.0] * 6 + [0.0] * 8, True),
+            ([0.0] * 20 + [1.0] * 6, True),
+            ([0.0] * 26, False),
+            ([1.0] * 6 + [0.0] * 20, False))
+        for second, expected in cases:
+            word, event = self.confirmed(first, second)
+            self.assertEqual(event is not None, expected, second)
+            rejects = word.take_rejects()
+            if expected:
+                self.assertGreaterEqual(event["confirm"], 0.5)
+                self.assertEqual(rejects, [])
+            else:
+                self.assertEqual(rejects, [
+                    {"average": 1.0, "confirm": 0.0, "level": None}])
+                self.assertEqual(word.take_rejects(), [])
+
+    def test_late_confirmation_is_not_a_reject(self):
+        word, event = self.confirmed(
+            [0.0] * 5 + [1.0] * 8, [0.0] * 8 + [1.0] * 5)
+        self.assertIsNotNone(event)
+        self.assertEqual(word.take_rejects(), [])
+
+    def test_reject_does_not_start_cooldown(self):
+        # Ложный отказ в начале не мешает слову сразу после него.
+        word, event = self.confirmed(
+            [1.0] * 3 + [0.0] * 3 + [1.0] * 4,
+            [0.0] * 6 + [1.0] * 4)
+        self.assertIsNotNone(event)
+        self.assertEqual(len(word.take_rejects()), 1)
+
+    def test_broken_second_model_does_not_stop_listening(self):
+        class Broken(FakeEngine):
+            def open(self, model=None, **options):
+                if model == "вторая":
+                    raise OSError("нет файла")
+                return FakeEngine.open(self, model=model, **options)
+
+        register_engine("broken", Broken, replace=True)
+        word = ww.WakeWord(
+            engine="broken", threshold=0.9, window=2,
+            engine_options={"probabilities": [1.0] * 3},
+            confirm_model="вторая")
+        self.assertIsNone(word.feed(bytes(640)))
+        self.assertIsNotNone(word.feed(bytes(640)))
+        self.assertEqual(word.confirm_error, "нет файла")
+
+    def test_second_model_lifecycle(self):
+        opened = []
+
+        class Engine(FakeEngine):
+            def open(self, model=None, **options):
+                FakeEngine.open(self, model=model, **options)
+                self.resets = 0
+                opened.append(self)
+                return self
+
+            def reset(self):
+                FakeEngine.reset(self)
+                self.resets += 1
+
+        register_engine("counted", Engine, replace=True)
+        word = ww.WakeWord(
+            engine="counted", threshold=0.9, window=2,
+            engine_options={"probabilities": [1.0], "repeat": True},
+            confirm_model="вторая", confirm_threshold=0.5,
+            confirm_options={"probabilities": [1.0] * 6 + [0.0] * 90})
+        for _ in range(4):
+            self.assertIsNone(word.feed(bytes(640)))
+        self.assertIsNotNone(word.feed(bytes(640)))
+        first, second = opened
+        # После сброса прошлое согласие не действует, порог сохраняется.
+        word.tune(0.8, 1)
+        word.reset()
+        self.assertEqual((first.resets, second.resets), (1, 1))
+        self.assertEqual(word.config.confirm_threshold, 0.5)
+        self.assertIsNone(word.feed(bytes(640)))
+
+        def broken(pcm):
+            raise OSError("сбой")
+
+        second.push = broken
+        self.assertIsNotNone(word.feed(bytes(640)))
+        self.assertEqual(word.confirm_error, "сбой")
+        self.assertFalse(second._opened)
+        word.close()
+        self.assertFalse(first._opened)
+
+    def test_second_engine_uses_the_copied_library(self):
+        paths = []
+
+        class Runtime:
+            def __init__(self, path=None):
+                paths.append(path)
+
+            def open(self, *args):
+                pass
+
+        manifest = mock.Mock(spec=Manifest, tensor_arena_size=1,
+                             feature_step_size=10, model_path="m")
+        with mock.patch.object(engine_module, "Runtime", Runtime), \
+                mock.patch.object(engine_module, "second_library",
+                                  lambda path=None: "копия"):
+            engine_module.MicroWakeWordEngine().open(model=manifest)
+            engine_module.MicroWakeWordEngine().open(
+                model=manifest, second=True)
+        self.assertEqual(paths, [None, "копия"])
+
+    def test_second_library_is_a_fresh_copy(self):
+        with tempfile.TemporaryDirectory() as folder:
+            source = Path(folder) / "libc_ww.so"
+            for content in (b"old" * 5000, b"new" * 3000):
+                source.write_bytes(content)
+                copy = Path(second_library(str(source)))
+                self.assertNotEqual(copy, source)
+                self.assertEqual(copy.read_bytes(), content)
+            self.assertEqual(len(list(Path(folder).iterdir())), 2)
+
     def test_tune_changes_trigger(self):
         _mic, word = self.listen([13] * 5, (0.6,))
         word.tune(0.5, 3)
@@ -347,6 +486,32 @@ class SwitchTest(unittest.TestCase):
                 "WW stats speex best 0.00 peak 0.00 level - lost 0 "
                 "away 0 read 0\n" * 2)
 
+    def test_rejects_and_broken_confirm_are_logged(self):
+        speech = self.speech(music_mic="speex", confirm_model="вторая")
+        rejects = [[{"average": 0.96, "confirm": 0.031, "level": -84.2}]]
+        speech._ww.confirm_error = "нет файла"
+        speech._ww.take_rejects = lambda: rejects.pop() if rejects else []
+        # Слово повторили и приняли: прошлый отказ всё равно в журнале.
+        speech._ww.listen = lambda timeout=None: {"average": 0.97}
+        text = io.StringIO()
+        with contextlib.redirect_stdout(text):
+            for _ in range(3):
+                self.assertIsNotNone(speech.wait_keyword(timeout=0))
+        self.assertEqual(
+            text.getvalue(),
+            "WW blocked 0.96 level -84 confirm 0.03\n"
+            "WW confirm failed: нет файла\n")
+
+    def test_confirm_reaches_the_detector(self):
+        speech = Speech(asr=object(), confirm_model="/m/два.json",
+                        confirm_threshold=0.1)
+        config = speech.open()._ww.config
+        self.assertEqual(config.confirm_model, "/m/два.json")
+        self.assertEqual(config.confirm_threshold, 0.1)
+        self.assertIsNone(
+            Speech(asr=object(), confirm_model="").open()
+            ._ww.config.confirm_model)
+
     def test_broken_source_falls_back_to_mono(self):
         speech = self.speech(music_mic="speex")
 
@@ -378,6 +543,11 @@ class SwitchTest(unittest.TestCase):
             self.assertEqual(speech.music_mic, expected)
             self.assertEqual(speech.music_threshold, 0.9)
             self.assertEqual(speech.music_window, 8)
+            self.assertIsNone(speech.confirm_model)
+        speech = build_speech(Settings.from_text(
+            "[ww]\nconfirm_model=/m/два.json\nconfirm_threshold=0.1\n"))
+        self.assertEqual(speech.confirm_model, "/m/два.json")
+        self.assertEqual(speech.confirm_threshold, 0.1)
 
 
 if __name__ == "__main__":

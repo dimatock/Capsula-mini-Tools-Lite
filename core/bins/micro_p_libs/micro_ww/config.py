@@ -10,6 +10,7 @@ from micro_ww.errors import WwError
 DEFAULT_ENGINE = "fake"
 DEFAULT_SAMPLE_RATE = 16000
 DEFAULT_COOLDOWN_MS = 1000
+DEFAULT_CONFIRM_THRESHOLD = 0.05
 
 MIN_SAMPLE_RATE = 8000
 MAX_SAMPLE_RATE = 48000
@@ -92,7 +93,8 @@ class Config:
 
     def __init__(self, engine=None, model=None, sample_rate=None,
                  threshold=None, window=None, cooldown_ms=None,
-                 engine_options=None):
+                 engine_options=None, confirm_model=None,
+                 confirm_threshold=None):
         self.engine = _engine(engine)
         self.model = None if model is None else _text(model, "model")
         self.sample_rate = _sample_rate(sample_rate)
@@ -100,6 +102,11 @@ class Config:
         self.window = _window(window)
         self.cooldown_ms = _cooldown(cooldown_ms)
         self.engine_options = _options(engine_options)
+        self.confirm_model = (None if confirm_model is None
+                              else _text(confirm_model, "confirm_model"))
+        if confirm_threshold is None:
+            confirm_threshold = DEFAULT_CONFIRM_THRESHOLD
+        self.confirm_threshold = _threshold(confirm_threshold)
 
     def as_dict(self):
         """Словарь для отладки."""
@@ -111,4 +118,6 @@ class Config:
             "window": self.window,
             "cooldown_ms": self.cooldown_ms,
             "engine_options": dict(self.engine_options),
+            "confirm_model": self.confirm_model,
+            "confirm_threshold": self.confirm_threshold,
         }

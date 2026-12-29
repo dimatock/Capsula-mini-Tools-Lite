@@ -48,6 +48,8 @@ DEFAULTS = {
         "music_mic": "speex",
         "music_threshold": "0.9",
         "music_window": "8",
+        "confirm_model": "",
+        "confirm_threshold": "0.05",
     },
     "asr": {
         "engine": "yandexv1",
@@ -170,6 +172,7 @@ FLOAT_KEYS = {
     ("agent", "max_utterance"): (0.1, 120.0),
     ("ww", "threshold"): (0.0, 1.0),
     ("ww", "music_threshold"): (0.01, 1.0),
+    ("ww", "confirm_threshold"): (0.01, 1.0),
     ("llm", "temperature"): (0.0, 2.0),
     ("asr", "threshold_db"): (-120.0, 0.0),
     ("asr", "min_speech"): (0.01, 10.0),

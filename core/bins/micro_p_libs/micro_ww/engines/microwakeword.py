@@ -7,7 +7,7 @@
 from micro_ww.engines.base import Engine
 from micro_ww.errors import WwError
 from micro_ww.manifest import Manifest
-from micro_ww.runtime import Runtime
+from micro_ww.runtime import Runtime, second_library
 
 
 def _sample_rate(value):
@@ -63,6 +63,8 @@ class MicroWakeWordEngine(Engine):
         arena = _arena(arena)
         step = _step(options.get("step_ms", manifest.feature_step_size))
         library = options.get("library") or self.library
+        if options.get("second"):
+            library = second_library(library)
 
         if self._opened:
             self.close()
