@@ -469,6 +469,7 @@ class StateMachine:
     def _radio_stopped(self):
         was_asr = self.state == STATE_ASR
         was_speak = self.state == STATE_SPEAK
+        self._reset_dialog()
         had_pending = self._clear_pending()
         self.return_mode = STATE_BASE
         self.state = STATE_BASE

@@ -25,6 +25,8 @@ QUEUE_WINDOWS = 4
 BLOCKED_MS = 4
 # Дольше не читали - слушать и не собирались (ответ, пауза), это не потеря.
 PAUSE_MS = 2000
+# За сколько последних мс считать громкость сработавшей фразы.
+WORD_MS = 1000
 # Потери считаются по отрезкам такой длины, чтобы неровная подача звука
 # порциями не сходила за потерю.
 LOSS_BLOCK_MS = 1000
@@ -84,6 +86,7 @@ class WakeWord:
         self._block_ms = None
         self._behind_ms = 0
         self._caught_up = True
+        self._recent = []
         self._clear_stats()
 
     # --- служебное -------------------------------------------------
@@ -171,6 +174,7 @@ class WakeWord:
                 "average": result["average"],
                 "frames": self._frames,
                 "time_ms": now_ms,
+                "level": max(self._recent) if self._recent else None,
             }
             self._last_event = event
             self._state = STATE_DETECTED
@@ -236,6 +240,11 @@ class WakeWord:
         if level is not None and (self._level is None
                                   or level > self._level):
             self._level = level
+        if level is not None:
+            window = len(pcm) * 1000 // (2 * self.config.sample_rate)
+            self._recent.append(level)
+            if len(self._recent) * window > WORD_MS:
+                self._recent.pop(0)
         return pcm
 
     def take_stats(self):
@@ -278,6 +287,7 @@ class WakeWord:
         self._start_ms = None
         self._read_ms = 0
         self._caught_up = True
+        self._recent = []
         self._clear_stats()
         self._started = True
         self._state = STATE_LISTENING

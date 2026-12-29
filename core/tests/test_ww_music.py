@@ -165,6 +165,20 @@ class LossTest(unittest.TestCase):
         self.assertAlmostEqual(
             word.take_stats()["lost_ms"], mic.dropped, delta=1000)
 
+    def test_wake_reports_last_second_level(self):
+        clock = Clock()
+        mic = QueueMic(clock)
+        # Громкий звук был давно, в последнюю секунду тихо.
+        mic.level = lambda: -20.0 if clock.now < 2000 else -70.0
+        word = ww.WakeWord(engine="fake", mic=mic, threshold=0.9, window=2,
+                           engine_options={
+                               "probabilities": [0.1] * 150 + [1.0] * 2})
+        with mock.patch.object(ww, "_now_ms", clock):
+            event = None
+            while event is None:
+                event = word.listen(timeout=0)
+        self.assertEqual(event["level"], -70.0)
+
     def test_small_losses_add_up(self):
         clock = Clock()
         mic = QueueMic(clock)

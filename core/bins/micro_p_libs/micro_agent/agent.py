@@ -6,7 +6,8 @@
 """
 
 from micro_agent.commands import CommandContext, parse as parse_command
-from micro_agent.intent import normalize as normalize_text, strip_name
+from micro_agent.intent import (
+    normalize as normalize_text, only_words, strip_name)
 from micro_agent.config import Config
 from micro_agent.core import events as ev
 from micro_agent.core.buttons import (
@@ -61,6 +62,16 @@ RADIO_TRACK_PHRASES = (
     "назови песню",
 )
 RADIO_TRACK_UNKNOWN_TEXT = "Название трека не известно"
+# «Стоп» - общий рубильник: вся фраза только из этих слов.
+STOP_WORDS = (
+    "стоп", "stop", "останови", "остановись", "остановить",
+    "выключи", "выключай", "выключить", "выруби", "отключи", "заглуши",
+)
+STOP_HELPERS = (
+    "радио", "музыку", "музыка", "плеер", "проигрыватель", "станцию",
+    "песню", "трек", "воспроизведение", "все", "это", "эту", "а", "ну",
+    "уже", "сейчас", "давай", "пожалуйста",
+)
 CANCEL_PHRASES = (
     "отмена", "отмени", "хватит", "не надо", "ничего", "выход",
     "закончи диалог", "закончить диалог", "прекрати диалог", "стоп диалог",
@@ -283,12 +294,6 @@ class Agent:
         if radio is None:
             return None
         words = value.split(" ")
-        if value in ("стоп", "стоп радио", "выключи радио",
-                     "выключи", "останови радио"):
-            if self._radio_status(radio).get("state") in (None, "idle"):
-                return None
-            radio.stop()
-            return Event(ev.RADIO_STOPPED)
         if _is_exclude_phrase(value):
             exclude = getattr(radio, "exclude_current", None)
             station = exclude() if callable(exclude) else None
@@ -430,6 +435,23 @@ class Agent:
             return Event(ev.RADIO_STOPPED)
         return replacement
 
+    def _stop_all(self):
+        """«Стоп»: выключить всё, что звучит; ошибка не мешает остальному."""
+        print("STOP all")
+        radio = self.services.get("radio")
+        if radio is not None:
+            try:
+                radio.stop()
+            except Exception as exc:
+                print("STOP radio", type(exc).__name__, str(exc))
+        if self.state.return_mode == STATE_BT_MODE or self._bt_audio():
+            # Поставить телефон на паузу нечем (нет AVRCP).
+            try:
+                self.services["audio"].bt_disable()
+            except Exception as exc:
+                print("STOP bluetooth", type(exc).__name__, str(exc))
+        return Event(ev.RADIO_STOPPED)
+
     def _commands_for(self, event):
         """Прямая команда из ASR-текста вместо вопроса LLM."""
         if not hasattr(event, "kind") or event.kind != ev.UTTERANCE:
@@ -439,6 +461,8 @@ class Agent:
         if normalized in CANCEL_PHRASES:
             print("CANCEL voice")
             return Event(ev.CANCEL)
+        if only_words(normalized, STOP_WORDS, (), STOP_HELPERS):
+            return self._stop_all()
         if self.command_context is not None:
             command = parse_command(normalized)
             if command is not None:
@@ -944,8 +968,10 @@ class Agent:
             return
         if event is not None:
             average = event.get("average")
+            level = event.get("level")
             print("WAKE" if average is None
-                  else "WAKE {:.2f}".format(average))
+                  else "WAKE {:.2f}".format(average),
+                  "level", "-" if level is None else int(level))
             self.post(Event(ev.KEYWORD_DETECTED))
 
     def tick(self, now_ms):
