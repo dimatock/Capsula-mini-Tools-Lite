@@ -165,6 +165,37 @@ class LossTest(unittest.TestCase):
         self.assertAlmostEqual(
             word.take_stats()["lost_ms"], mic.dropped, delta=1000)
 
+    def test_small_losses_add_up(self):
+        clock = Clock()
+        mic = QueueMic(clock)
+        read = mic.read
+        count = [0]
+
+        def slow():
+            # Источник отстаёт от часов на 1%.
+            count[0] += 1
+            if count[0] % 100 == 0:
+                clock.now += 20
+                mic.arrived += 20
+            return read()
+
+        mic.read = slow
+        word = ww.WakeWord(engine="fake", mic=mic, threshold=0.9, window=2,
+                           engine_options={"probabilities": [0.1],
+                                           "repeat": True})
+        with mock.patch.object(ww, "_now_ms", clock):
+            for _ in range(1000):
+                word.listen(timeout=0)
+        self.assertAlmostEqual(
+            word.take_stats()["lost_ms"], 200, delta=60)
+
+    def test_pauses_are_reported(self):
+        _mic, word = self.listen([13] * 20 + [55] + [13] * 20)
+        stats = word.take_stats()
+        self.assertEqual(stats["away_ms"], 55)
+        self.assertGreater(stats["read_ms"], 0)
+        self.assertEqual(word.take_stats()["away_ms"], 0)
+
     def test_pause_is_not_a_loss(self):
         _mic, word = self.listen([13] * 50 + [5000] + [13] * 50)
         self.assertEqual(word.take_stats()["lost_ms"], 0)
@@ -219,7 +250,8 @@ class WakeWord:
     def __init__(self):
         self.stops = 0
         self.tuned = None
-        self.stats = {"best": 0.0, "peak": 0.0, "level": None, "lost_ms": 0}
+        self.stats = {"best": 0.0, "peak": 0.0, "level": None, "lost_ms": 0,
+                      "away_ms": 0, "read_ms": 0}
 
     def tune(self, threshold=None, window=None):
         self.tuned = (threshold, window)
@@ -256,7 +288,7 @@ class SwitchTest(unittest.TestCase):
     def test_microphone_for_each_mode(self):
         for mode, expected in (
                 ("front_rear", {"source": "mics", "spatial": True}),
-                ("speex", {"source": "speex"}),
+                ("speex", {"source": "speex", "window_ms": 60}),
                 ("mono", {"source": "mics"})):
             speech = self.speech(music_mic=mode)
             self.assertEqual(speech._ww_mic(), {"source": "mics"})
@@ -286,16 +318,20 @@ class SwitchTest(unittest.TestCase):
         with mock.patch.object(speech_module, "_now_ms", clock):
             self.assertEqual(printed(30), "")
             speech._ww.stats = {"best": 0.412, "peak": 0.9,
-                                "level": -23.4, "lost_ms": 40}
+                                "level": -23.4, "lost_ms": 40,
+                                "away_ms": 90, "read_ms": 30}
             self.assertEqual(
                 printed(10),
-                "WW stats mono best 0.41 peak 0.90 level -23 lost 40\n")
+                "WW stats mono best 0.41 peak 0.90 level -23 lost 40 "
+                "away 90 read 30\n")
             speech._ww.stats = {"best": 0.0, "peak": 0.0,
-                                "level": None, "lost_ms": 0}
+                                "level": None, "lost_ms": 0,
+                                "away_ms": 0, "read_ms": 0}
             speech.set_music(True)
             self.assertEqual(
                 printed(21),
-                "WW stats speex best 0.00 peak 0.00 level - lost 0\n" * 2)
+                "WW stats speex best 0.00 peak 0.00 level - lost 0 "
+                "away 0 read 0\n" * 2)
 
     def test_broken_source_falls_back_to_mono(self):
         speech = self.speech(music_mic="speex")
@@ -326,8 +362,8 @@ class SwitchTest(unittest.TestCase):
                                ("[ww]\nmusic_mic=wrong\n", "speex")):
             speech = build_speech(Settings.from_text(text))
             self.assertEqual(speech.music_mic, expected)
-            self.assertEqual(speech.music_threshold, 0.8)
-            self.assertEqual(speech.music_window, 5)
+            self.assertEqual(speech.music_threshold, 0.9)
+            self.assertEqual(speech.music_window, 8)
 
 
 if __name__ == "__main__":

@@ -184,6 +184,8 @@ class WakeWord:
         self._peak = 0.0
         self._level = None
         self._lost_ms = 0
+        self._away_ms = 0
+        self._wait_ms = 0
 
     def _account(self, before, after, size):
         """Сколько звука пропало: прошедшее время против прочитанного.
@@ -193,7 +195,8 @@ class WakeWord:
         """
         window = size * 1000 // (2 * self.config.sample_rate)
         self._caught_up = after - before >= BLOCKED_MS
-        pause = before - self._last_ms > PAUSE_MS
+        away = before - self._last_ms
+        pause = away > PAUSE_MS
         self._last_ms = after
         if self._start_ms is None or pause:
             self._start_ms = after
@@ -202,6 +205,10 @@ class WakeWord:
             self._block_ms = after
             self._behind_ms = 0
             return
+        if away > self._away_ms:
+            self._away_ms = away
+        if after - before > self._wait_ms:
+            self._wait_ms = after - before
         self._read_ms += window
         behind = after - self._start_ms - self._read_ms
         if behind < self._behind_ms or self._block_ms is None:
@@ -214,6 +221,9 @@ class WakeWord:
             lost = self._behind_ms - self._base_ms
             if lost >= window:
                 self._lost_ms += lost
+            elif lost > 0:
+                # Мелкие потери копятся, пока не наберётся окно.
+                self._behind_ms = self._base_ms
         self._base_ms = self._behind_ms
         self._block_ms = None
 
@@ -229,9 +239,14 @@ class WakeWord:
         return pcm
 
     def take_stats(self):
-        """Лучшее с прошлого вызова: оценки, громкость и потери."""
+        """С прошлого вызова: лучшие оценки, громкость, потери и паузы.
+
+        `away_ms` - дольше всего не читали, `read_ms` - дольше всего
+        ждали звук.
+        """
         result = {"best": self._best, "peak": self._peak,
-                  "level": self._level, "lost_ms": self._lost_ms}
+                  "level": self._level, "lost_ms": self._lost_ms,
+                  "away_ms": self._away_ms, "read_ms": self._wait_ms}
         self._clear_stats()
         return result
 

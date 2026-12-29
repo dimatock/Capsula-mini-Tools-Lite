@@ -15,6 +15,9 @@ DEFAULT_MIC_SOURCE = "mics"
 MUSIC_FRONT_REAR = "front_rear"   # передние микрофоны минус задние
 MUSIC_SPEEX = "speex"             # заводское эхоподавление
 MUSIC_MONO = "mono"               # как без музыки
+# speex отдаёт звук рывками, а очередь - 4 окна: на стенде 80 мс не
+# хватало, 240 мс хватило.
+SPEEX_WINDOW_MS = 60
 # Как часто писать в журнал, что слышит модель.
 STATS_MS = 10000
 # Без радио пишем, только если есть потери или модель почти сработала.
@@ -114,7 +117,7 @@ class Speech:
         if not self._music:
             return {"source": self.mic_source}
         if self.music_mic == MUSIC_SPEEX:
-            return {"source": MUSIC_SPEEX}
+            return {"source": MUSIC_SPEEX, "window_ms": SPEEX_WINDOW_MS}
         return {"source": self.mic_source, "spatial": True}
 
     def _make_asr(self):
@@ -189,7 +192,9 @@ class Speech:
               "best {:.2f}".format(stats["best"]),
               "peak {:.2f}".format(stats["peak"]),
               "level", "-" if level is None else int(level),
-              "lost", stats["lost_ms"])
+              "lost", stats["lost_ms"],
+              "away", stats["away_ms"],
+              "read", stats["read_ms"])
 
     def wait_keyword(self, timeout=None):
         """Ждать ключевую фразу; вернуть событие или None."""

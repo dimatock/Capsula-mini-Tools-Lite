@@ -46,8 +46,8 @@ DEFAULTS = {
         "window": "5",
         "cooldown_ms": "1000",
         "music_mic": "speex",
-        "music_threshold": "0.8",
-        "music_window": "5",
+        "music_threshold": "0.9",
+        "music_window": "8",
     },
     "asr": {
         "engine": "yandexv1",
