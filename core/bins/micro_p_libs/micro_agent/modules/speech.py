@@ -93,6 +93,7 @@ class Speech:
                  music_mic=MUSIC_MONO,
                  music_threshold=None, music_window=None,
                  confirm_model=None, confirm_threshold=None,
+                 confirm_mode=None,
                  preroll=0.0, names=(), asr_fallback=None,
                  asr_options=None,
                  ww_factory=None, asr_factory=None):
@@ -116,9 +117,11 @@ class Speech:
         self.music_threshold = (
             threshold if music_threshold is None else music_threshold)
         self.music_window = window if music_window is None else music_window
-        # Вторая модель, без согласия которой фраза не засчитывается.
+        # Вторая модель: `both` - без её согласия фраза не засчитывается,
+        # `any` - хватает любой из двух.
         self.confirm_model = str(confirm_model or "").strip() or None
         self.confirm_threshold = confirm_threshold
+        self.confirm_mode = confirm_mode
         self._confirm_error = None
         self.preroll = _number(preroll, "preroll", 0.0, 10.0)
         self.names = list(names)
@@ -154,6 +157,7 @@ class Speech:
         if self.confirm_model is not None:
             options["confirm_model"] = self.confirm_model
             options["confirm_threshold"] = self.confirm_threshold
+            options["confirm_mode"] = self.confirm_mode
         if self.preroll:
             options["preroll_ms"] = int(self.preroll * 1000)
         return WakeWord(**options)
@@ -469,6 +473,7 @@ class Speech:
             "music": self._music,
             "confirm_model": self.confirm_model,
             "confirm_threshold": self.confirm_threshold,
+            "confirm_mode": self.confirm_mode,
             "preroll": self.preroll,
             "asr_fallback": self.asr_fallback,
         }

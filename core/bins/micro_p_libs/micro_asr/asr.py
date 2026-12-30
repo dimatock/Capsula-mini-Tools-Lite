@@ -364,6 +364,8 @@ class ASR:
         second = self.config.sample_rate * 2
         short = int(SHORT_LEAD_SECONDS * second)
         engine = self._engine
+        if getattr(engine, "took", ""):
+            engine.took = ""  # иначе в журнале останется прошлый вопрос
         if engine is None or not engine.capabilities().get("words"):
             lead = lead[-short:]
         limit = engine.max_seconds() if engine is not None else max_seconds

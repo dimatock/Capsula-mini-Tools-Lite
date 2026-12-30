@@ -11,6 +11,9 @@ DEFAULT_ENGINE = "fake"
 DEFAULT_SAMPLE_RATE = 16000
 DEFAULT_COOLDOWN_MS = 1000
 DEFAULT_CONFIRM_THRESHOLD = 0.05
+# Вторая модель: нужно согласие обеих или достаточно любой.
+CONFIRM_BOTH = "both"
+CONFIRM_ANY = "any"
 
 MIN_SAMPLE_RATE = 8000
 MAX_SAMPLE_RATE = 48000
@@ -94,7 +97,7 @@ class Config:
     def __init__(self, engine=None, model=None, sample_rate=None,
                  threshold=None, window=None, cooldown_ms=None,
                  engine_options=None, confirm_model=None,
-                 confirm_threshold=None):
+                 confirm_threshold=None, confirm_mode=None):
         self.engine = _engine(engine)
         self.model = None if model is None else _text(model, "model")
         self.sample_rate = _sample_rate(sample_rate)
@@ -107,6 +110,11 @@ class Config:
         if confirm_threshold is None:
             confirm_threshold = DEFAULT_CONFIRM_THRESHOLD
         self.confirm_threshold = _threshold(confirm_threshold)
+        if confirm_mode is None:
+            confirm_mode = CONFIRM_BOTH
+        if confirm_mode not in (CONFIRM_BOTH, CONFIRM_ANY):
+            raise WwError("confirm_mode должен быть both или any")
+        self.confirm_mode = confirm_mode
 
     def as_dict(self):
         """Словарь для отладки."""
@@ -120,4 +128,5 @@ class Config:
             "engine_options": dict(self.engine_options),
             "confirm_model": self.confirm_model,
             "confirm_threshold": self.confirm_threshold,
+            "confirm_mode": self.confirm_mode,
         }

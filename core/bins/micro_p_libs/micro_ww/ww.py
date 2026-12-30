@@ -5,7 +5,7 @@
 и запускает ASR.
 """
 
-from micro_ww.config import Config
+from micro_ww.config import CONFIRM_ANY, CONFIRM_BOTH, Config
 from micro_ww.engines.registry import get_engine
 from micro_ww.errors import WwError
 from micro_ww.window import (
@@ -69,12 +69,12 @@ class WakeWord:
                  threshold=None, window=None, cooldown_ms=None,
                  engine_options=None, mic=None, confirm_model=None,
                  confirm_threshold=None, confirm_options=None,
-                 preroll_ms=0):
+                 confirm_mode=None, preroll_ms=0):
         self.config = Config(
             engine=engine, model=model, sample_rate=sample_rate,
             threshold=threshold, window=window, cooldown_ms=cooldown_ms,
             engine_options=engine_options, confirm_model=confirm_model,
-            confirm_threshold=confirm_threshold)
+            confirm_threshold=confirm_threshold, confirm_mode=confirm_mode)
         self._mic = mic
         # Последние `preroll_ms` звука: команду можно говорить без паузы.
         self._preroll_bytes = (
@@ -156,7 +156,8 @@ class WakeWord:
             self._confirm_window = ProbabilityWindow(
                 size=(manifest.sliding_window_size
                       if manifest is not None else DEFAULT_WINDOW),
-                cutoff=self.config.confirm_threshold)
+                cutoff=self.config.confirm_threshold,
+                cooldown_ms=self.config.cooldown_ms)
             self._confirm_engine = engine
         except Exception as exc:
             self._confirm_engine = engine
@@ -266,19 +267,27 @@ class WakeWord:
             self._frames += 1
             now_ms = self._frames * self._step_ms
             confirm = None
+            alone = False
             if checks is not None:
-                confirm = self._confirm_best(
-                    checks[index] if index < len(checks) else 0.0)
+                check = checks[index] if index < len(checks) else 0.0
+                if self.config.confirm_mode == CONFIRM_ANY:
+                    second = self._confirm_window.push(check, now_ms=now_ms)
+                    confirm = second["average"] if second["full"] else 0.0
+                    alone = second["detected"]
+                else:
+                    confirm = self._confirm_best(check)
             result = self._window.push(
                 value, now_ms=now_ms,
                 allowed=(confirm is None
+                         or self.config.confirm_mode == CONFIRM_ANY
                          or confirm >= self.config.confirm_threshold))
             if value > self._peak:
                 self._peak = value
             if result["full"] and result["average"] > self._best:
                 self._best = result["average"]
-            if not result["detected"]:
-                if confirm is not None:
+            if not result["detected"] and not alone:
+                if (confirm is not None
+                        and self.config.confirm_mode == CONFIRM_BOTH):
                     self._note_rejected(result, confirm)
                 continue
             self._rejected = None
@@ -412,7 +421,8 @@ class WakeWord:
             window=window, cooldown_ms=config.cooldown_ms,
             engine_options=config.engine_options,
             confirm_model=config.confirm_model,
-            confirm_threshold=config.confirm_threshold)
+            confirm_threshold=config.confirm_threshold,
+            confirm_mode=config.confirm_mode)
         if self._engine is not None:
             self._make_window()
 

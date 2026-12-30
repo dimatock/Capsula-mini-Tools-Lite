@@ -98,12 +98,14 @@ class SplitTest(unittest.TestCase):
     def test_name_in_the_middle(self):
         text = ("были@0.36 в@0.52 Таиланде.@0.60 Морти,@1.40 а@1.92 "
                 "что@2.08 с@2.24 погодой?@2.40")
-        for wake in (2.0, 2.2, 2.4):
+        # Модели откликаются через 0,33-0,84 с после начала имени.
+        for wake in (1.75, 1.95, 2.2, 2.4):
             self.check(text, wake, "были в Таиланде.", "а что с погодой?")
 
     def test_misheard_name_is_found_by_time(self):
-        self.check("хлеб.@0.88 Можете@1.40 включи@1.68 радио.@2.12", 2.1,
-                   "хлеб.", "включи радио.")
+        for wake in (1.8, 1.95, 2.1):
+            self.check("хлеб.@0.88 Можете@1.40 включи@1.68 радио.@2.12",
+                       wake, "хлеб.", "включи радио.")
         self.check("Локти@1.44 а@1.9 что@2.0", 2.1, "", "а что")
 
     def test_earlier_mention_is_a_talk(self):
@@ -198,6 +200,14 @@ class ListenTest(unittest.TestCase):
                 self.asr(mic, engine), lead=sound(1000), min_speech=0.13,
                 prompt=lambda: prompts.append(1)), "да")
             self.assertEqual(len(prompts), 1)
+
+    def test_silence_does_not_repeat_the_last_timing(self):
+        engine = FakeEngine("tinyasr", "стоп")
+        engine.took = "load 5 decode 7 wait 9"
+        asr = self.asr(Mic(sound(1000, 0)), engine)
+        self.assertEqual(self.listen(asr, start_timeout=0.3), "")
+        self.assertEqual(engine.got, [])
+        self.assertEqual(asr.took(), "")
 
     def test_engine_without_word_times_gets_a_short_lead(self):
         engine = FakeEngine("one", "да")

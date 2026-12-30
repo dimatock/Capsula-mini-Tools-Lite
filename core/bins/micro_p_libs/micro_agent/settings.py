@@ -50,6 +50,7 @@ DEFAULTS = {
         "music_window": "8",
         "confirm_model": "",
         "confirm_threshold": "0.05",
+        "confirm_mode": "both",
     },
     "asr": {
         "engine": "yandexv1",
@@ -200,6 +201,7 @@ BOOL_KEYS = (
 )
 CHOICES = {
     ("ww", "music_mic"): ("front_rear", "speex", "mono"),
+    ("ww", "confirm_mode"): ("both", "any"),
     ("tts", "sample_rate"): ("8000", "16000", "22050", "48000"),
     ("tts", "emotion"): ("neutral", "good", "evil"),
 }

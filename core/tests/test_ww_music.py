@@ -260,6 +260,30 @@ class LossTest(unittest.TestCase):
                     {"average": 1.0, "confirm": 0.0, "level": None}])
                 self.assertEqual(word.take_rejects(), [])
 
+    def test_any_model_is_enough(self):
+        quiet = [0.0] * 12
+        heard = [0.0] * 8 + [1.0] * 4
+        for first, second, expected in (
+                (heard, quiet, True), (quiet, heard, True),
+                (heard, heard, True), (quiet, quiet, False),
+                # Вторая чуть-чуть не дошла до своего порога.
+                (quiet, [0.4] * 12, False)):
+            word, event = self.confirmed(first, second, confirm_mode="any")
+            self.assertEqual(event is not None, expected, (first, second))
+            self.assertEqual(word.take_rejects(), [])
+        # После срабатывания второй модели слушать можно дальше.
+        word, event = self.confirmed(quiet, heard, confirm_mode="any")
+        self.assertEqual(event["average"], 0.0)
+        self.assertGreaterEqual(event["confirm"], 0.5)
+        word.tune(0.8, 1)
+        self.assertEqual(word.config.confirm_mode, "any")
+        word.reset()
+        self.assertIsNone(word.feed(bytes(640)))
+
+    def test_unknown_confirm_mode(self):
+        with self.assertRaises(ww.WwError):
+            ww.WakeWord(engine="fake", confirm_mode="maybe")
+
     def test_late_confirmation_is_not_a_reject(self):
         word, event = self.confirmed(
             [0.0] * 5 + [1.0] * 8, [0.0] * 8 + [1.0] * 5)
@@ -504,8 +528,9 @@ class SwitchTest(unittest.TestCase):
 
     def test_confirm_reaches_the_detector(self):
         speech = Speech(asr=object(), confirm_model="/m/два.json",
-                        confirm_threshold=0.1)
+                        confirm_threshold=0.1, confirm_mode="any")
         config = speech.open()._ww.config
+        self.assertEqual(config.confirm_mode, "any")
         self.assertEqual(config.confirm_model, "/m/два.json")
         self.assertEqual(config.confirm_threshold, 0.1)
         self.assertIsNone(
@@ -545,7 +570,9 @@ class SwitchTest(unittest.TestCase):
             self.assertEqual(speech.music_window, 8)
             self.assertIsNone(speech.confirm_model)
         speech = build_speech(Settings.from_text(
-            "[ww]\nconfirm_model=/m/два.json\nconfirm_threshold=0.1\n"))
+            "[ww]\nconfirm_model=/m/два.json\nconfirm_threshold=0.1\n"
+            "confirm_mode=Any\n"))
+        self.assertEqual(speech.confirm_mode, "any")
         self.assertEqual(speech.confirm_model, "/m/два.json")
         self.assertEqual(speech.confirm_threshold, 0.1)
 
