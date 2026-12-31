@@ -5,7 +5,8 @@
 станции для статуса.
 
 Обрыв живого потока не завершает сеанс: источник закрывает соединение,
-ждёт backoff и подключается заново. При этом `read()` не блокирует
+ждёт backoff и подключается заново. Файл известной длины продолжается с того же
+байта (`Range`), а не с начала. При этом `read()` не блокирует
 вызывающий цикл: он возвращает `b""`, а `reconnecting=True` говорит
 плееру, что это не конец потока.
 """
@@ -34,7 +35,7 @@ class HttpSource(Source):
     """Поток байтов по http/https с реконнектом."""
 
     def __init__(self, url, config=None, headers=None, clock=None,
-                 response=None):
+                 response=None, offset=0):
         self.url = str(url)
         self.config = config if config is not None else PlayerConfig()
         self.headers = dict(headers or {})
@@ -43,6 +44,9 @@ class HttpSource(Source):
         self._reader = None
         self._metaint = 0
         self._finite = False
+        # Сколько байтов файла уже отдано; у живого потока всегда 0.
+        self._offset = int(offset)
+        self._seekable = False
         self._closed = False
         self.profile = "stream"
         self._last_metadata = {}
@@ -107,6 +111,12 @@ class HttpSource(Source):
                 self._reader = IcyReader(response, value)
         if self._reader is None:
             self._reader = response
+        self._seekable = bool(
+            self._reader is response and self._finite
+            and response.header("content-length"))
+        if response.status != 206 or not self._seekable:
+            # Сервер не умеет `Range` и отдаёт файл с начала.
+            self._offset = 0
         self.reconnecting = False
         self.waiting = False
         self._next_try_ms = 0
@@ -117,7 +127,13 @@ class HttpSource(Source):
         names = {name.lower() for name in result}
         if "user-agent" not in names:
             result["User-Agent"] = self.config.user_agent
+        if self._offset:
+            result["Range"] = "bytes={}-".format(self._offset)
         return result
+
+    def position(self):
+        """Следующий байт файла или `None`, если это живой поток."""
+        return self._offset if self._seekable else None
 
     def read(self, size=4096):
         if self._closed:
@@ -134,6 +150,8 @@ class HttpSource(Source):
             self.attempts = 0
             self.waiting = False
             self._last_data_ms = self._clock()
+            if self._seekable:
+                self._offset += len(data)
             return data
         if getattr(self._reader, "waiting", False):
             self.waiting = True
@@ -178,6 +196,10 @@ class HttpSource(Source):
                 response.close()
             except Exception:
                 pass
+            if self._offset and response.status in (401, 403, 404, 410):
+                # Ссылка на файл устарела, повторы не помогут.
+                self.reconnecting = False
+                raise exc
             self._begin_reconnect(exc)
             return False
         return True

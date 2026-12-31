@@ -46,8 +46,9 @@ DEFAULT_DEPTH = 3
 class BufferedSource(Source):
     """Отдаёт уже прочитанный префикс, затем остальной источник."""
 
-    def __init__(self, source, prefix):
+    def __init__(self, source, prefix, seekable=True):
         self.source = source
+        self.seekable = seekable
         self.prefix = bytes(prefix)
         self.pos = 0
 
@@ -69,6 +70,12 @@ class BufferedSource(Source):
             self.pos += len(part)
             return part
         return self.source.read(size)
+
+    def position(self):
+        value = self.source.position() if self.seekable else None
+        if value is None:
+            return None
+        return value - (len(self.prefix) - self.pos)
 
     def metadata(self):
         return self.source.metadata()
@@ -98,6 +105,9 @@ class NamedSource(Source):
 
     def read(self, size=4096):
         return self.source.read(size)
+
+    def position(self):
+        return self.source.position()
 
     def metadata(self):
         data = self.source.metadata()
@@ -203,11 +213,14 @@ class MediaOpener:
     `(source, decoder)` или `None`, если нужно продолжить на следующем
     шаге. Внутри используется `HttpConnect` и неблокирующие источники,
     поэтому цикл сервиса не замирает на сети.
+
+    `offset` - с какого байта продолжить MP3-файл после паузы.
     """
 
     def __init__(self, url, config=None, headers=None, depth=0,
-                 max_entries=DEFAULT_MAX_ENTRIES, clock=None):
+                 max_entries=DEFAULT_MAX_ENTRIES, clock=None, offset=0):
         self.url = str(url)
+        self.offset = int(offset)
         self.config = config if config is not None else PlayerConfig()
         self.headers = dict(headers or {})
         self.depth = int(depth)
@@ -249,9 +262,11 @@ class MediaOpener:
                 pass
 
     def _begin_candidate(self, candidate, now):
+        headers = _request_headers(self.config, self.headers)
+        if self.offset:
+            headers["Range"] = "bytes={}-".format(self.offset)
         attempt = HttpConnect(
-            candidate["url"],
-            headers=_request_headers(self.config, self.headers),
+            candidate["url"], headers=headers,
             timeout=self.config.open_timeout_ms / 1000.0)
         self._current = {
             "url": candidate["url"],
@@ -297,7 +312,9 @@ class MediaOpener:
     def _audio_result(self, current, fmt, prefix):
         source = current["source"]
         decoder = make_decoder(fmt)
-        wrapped = BufferedSource(source, prefix)
+        # Место в файле не относится к ссылке на плейлист.
+        wrapped = BufferedSource(
+            source, prefix, seekable=current["depth"] == self.depth)
         if current.get("title"):
             wrapped = NamedSource(wrapped, current["title"])
         current["source"] = None
@@ -375,7 +392,7 @@ class MediaOpener:
             try:
                 source = HttpSource(
                     current["url"], self.config, self.headers,
-                    response=response)
+                    response=response, offset=self.offset)
             except Exception:
                 try:
                     response.close()
@@ -396,6 +413,9 @@ class MediaOpener:
                 if current.get("hls"):
                     raise FormatError("HLS: нет данных")
                 raise FormatError("формат не поддерживается: None")
+            if self.offset:
+                # Середина файла начинается не с заголовка кадра.
+                return self._audio_result(current, "mp3", prefix)
             content_type = getattr(source, "content_type", "")
             if not current.get("hls"):
                 pls = _is_pls(prefix, content_type)

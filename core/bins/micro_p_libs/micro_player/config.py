@@ -98,6 +98,7 @@ class PlayerConfig:
         data = self._merge(profile, explicit)
         self._set(data)
         self.profile = profile
+        self._profile = profile
         self._explicit = explicit
 
     @staticmethod
@@ -166,6 +167,10 @@ class PlayerConfig:
         self._set(data)
         self.profile = name
         return self
+
+    def copy(self):
+        """Такие же настройки, но профиль ещё не выбран."""
+        return PlayerConfig(profile=self._profile, **self._explicit)
 
     def as_dict(self):
         return {name: getattr(self, name) for name in self.FIELDS}

@@ -31,6 +31,10 @@ def _now_ms():
     return 0
 
 
+# Столько PCM ждёт в канале к `pacat` и пропадает при остановке.
+PIPE_BYTES = 65536
+
+
 def _non_negative_int(value, name):
     if isinstance(value, bool) or not isinstance(value, int) or value < 0:
         raise PlayerError("{} должен быть целым неотрицательным".format(name))
@@ -79,6 +83,7 @@ class Player:
         self._metadata = {}
         self._metadata_tracker = None
         self._played_bytes = 0
+        self._marks = []
         self._underruns = 0
         self._resume_ready = False
         self._dry_since = None
@@ -143,6 +148,7 @@ class Player:
         self._buffer.clear()
         self._buffer.dropped = 0
         self._played_bytes = 0
+        self._marks = [(0, self._source_position())]
         self._underruns = 0
         self._resume_ready = False
         self._dry_since = None
@@ -334,6 +340,9 @@ class Player:
     def _ready(self):
         if self._rate <= 0 or self._channels <= 0:
             return False
+        if self._finished:
+            # Файл кончился раньше порога: доиграть, что есть.
+            return True
         need = self._resume_bytes() if self._resume_ready \
             else self._start_bytes()
         return self._buffer.level_bytes >= need
@@ -400,6 +409,10 @@ class Player:
             self._fill()
             if self._max_seconds_reached():
                 return self.status()
+            if (self._state == states.BUFFERING and self._finished
+                    and not self._hold and not self._buffer.level_bytes):
+                self._finish()
+                return self.status()
             if self._state == states.BUFFERING and self._ready():
                 if self._hold:
                     self._state = states.READY
@@ -456,6 +469,24 @@ class Player:
                     break
                 self._buffer.write(pcm)
                 self._update_format()
+            self._mark()
+
+    def _heard_bytes(self):
+        """Сколько PCM уже прозвучало, а не только ушло в `pacat`."""
+        return (self._played_bytes - PIPE_BYTES
+                - self._ms_bytes(self.config.latency_msec))
+
+    def _mark(self):
+        """Запомнить, какому месту файла соответствует конец буфера."""
+        position = self._source_position()
+        if position is None or self._format != "mp3":
+            return
+        marks = self._marks
+        marks.append((self._played_bytes + self._buffer.level_bytes,
+                      position))
+        heard = self._heard_bytes()
+        while len(marks) > 1 and marks[1][0] <= heard:
+            marks.pop(0)
 
     def _flush_decoder(self):
         flush = getattr(self._decoder, "flush", None)
@@ -667,6 +698,28 @@ class Player:
         self._paused_ms = None
         self._last_pump_ms = None
         return True
+
+    def _source_position(self):
+        getter = getattr(self._source, "position", None)
+        return getter() if callable(getter) else None
+
+    def position(self):
+        """Байт файла, который звучит сейчас, чтобы продолжить с него.
+
+        `None` - продолжить нельзя: это живой поток или не MP3 (только
+        MP3 можно начать декодировать с середины).
+        """
+        if self._format != "mp3":
+            return None
+        if self._source_position() is None or not self._marks:
+            return None
+        heard = self._heard_bytes()
+        result = self._marks[0][1]
+        for pcm, position in self._marks:
+            if pcm > heard:
+                break
+            result = position
+        return result
 
     def paused(self):
         return self._state == states.PAUSED

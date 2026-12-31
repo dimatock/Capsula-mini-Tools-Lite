@@ -21,6 +21,10 @@ class Source:
         """Название станции и трека, если источник их знает."""
         return {}
 
+    def position(self):
+        """Следующий байт файла; `None` - продолжить с места нельзя."""
+        return None
+
     def close(self):
         """Освободить ресурсы."""
         return None

@@ -89,7 +89,8 @@ class PlayerService:
 
     def __init__(self, config=None, opener=None, sink_factory=None,
                  player_factory=None, opener_factory=None):
-        self.config = config if config is not None else PlayerConfig()
+        self.base_config = config if config is not None else PlayerConfig()
+        self.config = self.base_config
         self.opener = opener
         if opener_factory is not None:
             self.opener_factory = opener_factory
@@ -109,6 +110,8 @@ class PlayerService:
         self.suspended = False
         self.mode = None
         self.resume_url = None
+        # С какого байта открыт файл и с какого продолжить после паузы.
+        self._offset = 0
         self._suspended_at_ms = None
 
     # --- управление -------------------------------------------------
@@ -155,13 +158,17 @@ class PlayerService:
         """Открыть поток и наполнить буфер без вывода звука."""
         return self._start(url, True)
 
-    def _start(self, url, hold):
+    def _start(self, url, hold, offset=0):
         if not isinstance(url, str) or not url.strip():
             raise ServiceError("пустой URL")
         url = url.strip()
         self._close_opening()
         self._close_player()
+        # Профиль подбирается под каждый источник заново: иначе радио после
+        # песни осталось бы с маленьким буфером.
+        self.config = self.base_config.copy()
         self.url = url
+        self._offset = offset
         self.resume_url = url
         self.suspended = False
         self.mode = None
@@ -195,7 +202,11 @@ class PlayerService:
             self.state = "opening"
             return True
         try:
-            opening = self.opener_factory(url, self.config)
+            if offset:
+                opening = self.opener_factory(
+                    url, self.config, offset=offset)
+            else:
+                opening = self.opener_factory(url, self.config)
         except Exception as exc:
             self.player = None
             self.state = "error"
@@ -228,12 +239,44 @@ class PlayerService:
         self.state = "idle"
         return True
 
+    def _ended(self):
+        """Файл доиграл до конца, но новую команду ещё не прислали."""
+        try:
+            status = self.player.status()
+        except Exception:
+            return False
+        return bool(status.get("finished")
+                    and status.get("state") == "idle")
+
+    def _position(self):
+        """Байт, с которого продолжить файл; `None` - живой поток."""
+        getter = getattr(self.player, "position", None)
+        if not callable(getter):
+            return None
+        try:
+            return getter()
+        except Exception:
+            return None
+
     def suspend(self, duration_ms=None):
         if self.player is None:
+            if self._opening is None or self._opening_hold:
+                return False
+            # Поток ещё открывается: иначе он зазвучал бы во время паузы.
+            self._close_opening()
+            self.resume_url = self.url
+            self.mode = "reopen"
+            self.suspended = True
+            self.state = "suspended"
+            self._suspended_at_ms = _now_ms()
+            return True
+        if self._ended():
             return False
         self.resume_url = self.url
         fmt = self._current_format()
-        reopen = fmt == "flac" or (
+        position = self._position()
+        self._offset = position or 0
+        reopen = fmt == "flac" or position is not None or (
             duration_ms is not None and duration_ms > REOPEN_AFTER_MS)
         if reopen:
             self._close_player()
@@ -279,8 +322,7 @@ class PlayerService:
             else:
                 self._close_player()
         try:
-            self.play(url)
-            return True
+            return self._start(url, False, self._offset)
         except ServiceError:
             return False
 
