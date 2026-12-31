@@ -134,6 +134,7 @@ class Api:
         self._http = transport
         self._clock = clock or time.time
         self._timeout = timeout
+        self._uid = None
 
     def _request(self, call, host, path, *args, **options):
         """Вернуть `(код, тело)`; любой обрыв - ошибка сети."""
@@ -221,6 +222,40 @@ class Api:
         found = (data.get("tracks") or {}).get("results") or []
         tracks = [parse_track(item) for item in found]
         return [track for track in tracks if track]
+
+    def _user(self):
+        """Номер аккаунта: без него отметку не поставить."""
+        if self._uid is None:
+            status, body = self._get("/account/status")
+            if status == 403:
+                raise YawaveError("аккаунт закрыт", AUTH)
+            data = self._result(body) if status == 200 else None
+            account = data.get("account") if isinstance(data, dict) else None
+            uid = account.get("uid") if isinstance(account, dict) else None
+            if not uid:
+                raise YawaveError("аккаунт: HTTP {}".format(status), SERVICE)
+            self._uid = str(uid)
+        return self._uid
+
+    def mark(self, key, dislike=False, remove=False):
+        """Поставить или снять лайк либо дизлайк.
+
+        Лайк снимает дизлайк с того же трека и наоборот.
+        """
+        path = "/users/{}/{}/tracks/{}".format(
+            quote(self._user()), "dislikes" if dislike else "likes",
+            "remove" if remove else "add-multiple")
+        headers = dict(self._headers)
+        headers["Content-Type"] = "application/x-www-form-urlencoded"
+        status, body = self._request(
+            self._http.post, HOST, path,
+            ("track-ids=" + quote(key)).encode("utf-8"), headers=headers)
+        if status == 403:
+            # Вход до появления лайков давал право только читать.
+            raise YawaveError("нет права ставить лайки", AUTH)
+        data = self._result(body) if status == 200 else None
+        if not isinstance(data, dict) or "revision" not in data:
+            raise YawaveError("отметка: HTTP {}".format(status), SERVICE)
 
     def link(self, track_id):
         """Временная ссылка на MP3; живёт недолго, заранее не брать."""

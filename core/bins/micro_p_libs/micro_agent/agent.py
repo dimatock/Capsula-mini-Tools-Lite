@@ -551,7 +551,7 @@ class Agent:
                 return Event(ev.COMMAND_EXECUTED,
                              ack=command.ack(), mode=mode)
         if wave is not None:
-            event = wave.intent(normalized)
+            event = wave.intent(normalized, self.state.dialog_active)
             if event is not None:
                 return event
         return self._radio_intent(normalized)

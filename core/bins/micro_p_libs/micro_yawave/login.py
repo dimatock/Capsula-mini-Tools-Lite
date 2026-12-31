@@ -25,7 +25,8 @@ HOST = "oauth.yandex.ru"
 # Общеизвестные данные приложения «Яндекс Музыка», а не чей-то секрет.
 CLIENT_ID = "23cabbbdc6cd418abb4b39c32c41195d"
 CLIENT_SECRET = "53bc75238f0c4d08a118e51fe9203300"
-SCOPE = "music:read"
+# Запись нужна для лайков.
+SCOPE = "music:read music:write"
 
 
 def read_token(path=TOKEN_FILE):

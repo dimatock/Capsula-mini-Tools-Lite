@@ -23,7 +23,8 @@ from micro_agent.core.state import (
 from micro_agent.intent import normalize
 from micro_agent.modules.radio import RadioModule
 from micro_agent.modules.wave import (
-    WaveModule, wants_next, wants_song, wants_wave)
+    DISLIKE, LIKE, LOST_TEXT, NO_MARK_TEXT, NO_NEXT_TEXT, UNDISLIKE, UNLIKE,
+    WaveModule, wants_mark, wants_next, wants_song, wants_wave)
 from micro_radio.selector import Selector
 from micro_yawave import api, login
 from micro_yawave.errors import (
@@ -149,6 +150,39 @@ class ApiTest(unittest.TestCase):
             self.assertEqual(
                 self.client(reply(info)).link("1"), "https://a.test/1")
 
+    def test_marks(self):
+        account = reply({"account": {"uid": 77, "login": "x"}})
+        done = reply({"revision": 5})
+        client = self.client(account, done, done, done, done)
+        client.mark("1:7")
+        client.mark("1:7", remove=True)
+        client.mark("1:7", dislike=True)
+        client.mark("1:7", dislike=True, remove=True)
+        self.assertEqual([call[1] for call in self.http.calls], [
+            "/account/status",
+            "/users/77/likes/tracks/add-multiple",
+            "/users/77/likes/tracks/remove",
+            "/users/77/dislikes/tracks/add-multiple",
+            "/users/77/dislikes/tracks/remove"])
+        host, _, headers, body = self.http.calls[1]
+        self.assertEqual((host, body), (api.HOST, b"track-ids=1%3A7"))
+        self.assertEqual(headers["Authorization"], "OAuth secret")
+        self.assertEqual(headers["Content-Type"],
+                         "application/x-www-form-urlencoded")
+
+    def test_mark_refused(self):
+        account = reply({"account": {"uid": 77}})
+        for answers, kind in (
+                ([reply({}, 401)], AUTH), ([reply({}, 403)], AUTH),
+                ([reply({"account": {}})], SERVICE),
+                ([reply([])], SERVICE),
+                ([account, reply({}, 403)], AUTH),
+                ([account, reply({}, 404)], SERVICE),
+                ([account, reply("ok")], SERVICE),
+                ([account, OSError("")], NETWORK)):
+            self.assertEqual(
+                self.kind(self.client(*answers).mark, "1:7"), kind)
+
     def test_old_link_without_token(self):
         xml = (b"<download-info><host>cdn.test</host><path>/p/1</path>"
                b"<ts>0a</ts><region>1</region><s>zz</s></download-info>")
@@ -196,6 +230,13 @@ class FakeApi:
         self.broken = {}
         self.songs = {}
         self.seeds = []
+        self.marks = []
+        self.mark_error = None
+
+    def mark(self, key, dislike=False, remove=False):
+        if self.mark_error is not None:
+            raise self.mark_error
+        self.marks.append((key, dislike, remove))
 
     def search(self, text):
         answer = self.songs.get(text, [])
@@ -490,12 +531,93 @@ class PhraseTest(unittest.TestCase):
                 "включи песню чуть громче", "поставь песню тише, я сплю",
                 "включи песню через блютуз", "хочу песню сочинить",
                 "включи песни на радио маяк", "поставь песню на стоп",
+                "поставь песни лайк", "поставь песню дислайк",
                 "включи песню на полную громкость",
                 "поставь песню на паузу сейчас",
                 "послушай, песня про зайцев, кто поёт",
                 "найди песню и скажи кто её поёт",
                 "спой песню", "выключи песню", "давай"):
             self.assertIsNone(wants_song(normalize(text)), text)
+
+
+    def test_mark(self):
+        for text, mark in (
+                ("Морти, поставь лайк.", LIKE), ("Можете поставь лайк.", LIKE),
+                ("Лайк!", LIKE), ("Морти Лай.", LIKE), ("Morty Like.", LIKE),
+                ("поставь этой песне лайк", LIKE),
+                ("поставь песни лайк", LIKE), ("Молчи, поставь лайк.", LIKE),
+                ("Мне нравится.", LIKE), ("Можете мне нравиться?", LIKE),
+                ("мне очень нравится эта песня", LIKE),
+                ("мне понравилась песня", LIKE),
+                ("Морти добав в любимые.", LIKE),
+                ("Можете добавлю любимые.", LIKE),
+                ("Мортия, добавь вы избранное.", LIKE),
+                ("Морти добав вызбранные", LIKE),
+                ("сохрани эту песню в любимое", LIKE),
+                ("Морти, поставь дизлайк.", DISLIKE),
+                ("Морти Дизлай.", DISLIKE), ("Morty dislike.", DISLIKE),
+                ("Мне не нравится.", DISLIKE),
+                ("Морте, не нравится эта песня.", DISLIKE),
+                ("Морти, больше не включай.", DISLIKE),
+                ("Мать больше не включая эту песню.", DISLIKE),
+                ("никогда не включай этот трек", DISLIKE),
+                ("не включай эту песню", DISLIKE),
+                ("не ставь больше эту песню", DISLIKE),
+                ("Морти, убери лайк.", UNLIKE), ("Морти уберила", UNLIKE),
+                ("удали из любимых", UNLIKE), ("побери лайк", UNLIKE),
+                ("отменить лайк", UNLIKE), ("удалите лайк", UNLIKE),
+                ("отмена лайка", UNLIKE), ("убирай лайк", UNLIKE),
+                ("убери лайк с этого трека", UNLIKE),
+                ("убери дизлайк", UNDISLIKE), ("сними дизлайк", UNDISLIKE),
+                ("отменить дизлайк", UNDISLIKE),
+                ("можешь отменить дизлайк", UNDISLIKE),
+                ("снимите дизлайк", UNDISLIKE),
+                ("отмена дизлайка", UNDISLIKE),
+                ("отмени последний дизлайк", UNDISLIKE),
+                ("диз лайк", DISLIKE), ("поставь дис лайк", DISLIKE),
+                ("поставь песни дислайк", DISLIKE),
+                ("поставь ей лайк", LIKE),
+                ("поставь лайк текущему треку", LIKE),
+                ("поставь лайк этой композиции", LIKE),
+                ("добавь этот трек в любимые треки", LIKE),
+                ("мне нравится эта музыка", LIKE),
+                ("мне она не нравится", DISLIKE),
+                ("мне совсем не нравится", DISLIKE),
+                ("нет, мне не нравится", DISLIKE),
+                ("дизлайк, дальше", DISLIKE),
+                ("больше не включай эту музыку", DISLIKE)):
+            self.assertEqual(wants_mark(normalize(text))[0], mark, text)
+
+    def test_not_mark(self):
+        for text in (
+                "", "не ставь лайк", "как поставить лайк", "что такое лайк",
+                "тебе нравится эта песня", "маме нравится эта песня",
+                "нравится ли тебе песня", "мне нравится группа кино",
+                "мне не очень нравится", "я поставил лайк",
+                "ты добавил в избранное", "поставь мою любимую песню",
+                "моя любимая песня", "любимые", "не включай",
+                "не включай радио", "больше не включай музыку",
+                "больше не включай радио маяк", "больше не надо",
+                "убери", "убери часы", "поставь песню", "добавь громкости",
+                "добавь", "сохрани", "включай", "ставь", "дальше",
+                "не добавляй в избранное", "больше не включил эту песню",
+                "выключи лайк", "включи лайк", "переключи на лайк",
+                "сибирская лайка", "лайка", "много лайков",
+                "переведи лайк", "ты ставишь лайки", "бери в любимые",
+                "ты мне нравишься", "ты мне не нравишься",
+                "больше не включайся", "больше не включай экран",
+                "не включай песни", "больше не ставь на экран",
+                "сейчас не включай песню", "мне нравится музыка",
+                "мне нравится, дальше", "поставь лайк и дизлайк",
+                "убери лайк и поставь дизлайк"):
+            self.assertIsNone(wants_mark(normalize(text))[0], text)
+
+    def test_mark_named(self):
+        for text, named in (("поставь лайк", True), ("дизлайк", True),
+                            ("добавь в избранное", True),
+                            ("мне нравится", False), ("лай", False),
+                            ("больше не включай", False)):
+            self.assertEqual(wants_mark(text)[1], named, text)
 
 
 class Player:
@@ -648,6 +770,94 @@ class PlayTest(unittest.TestCase):
         self.step(3)
         self.assertTrue(self.wave.active)
         self.assertEqual(self.types().count("trackStarted"), 1)
+
+    def test_like(self):
+        self.start()
+        for phrase, call, answer in (
+                ("поставь лайк", ("1:7", False, False), "Лайк поставлен"),
+                ("мне нравится", ("1:7", False, False), "Лайк поставлен"),
+                ("убери лайк", ("1:7", False, True), "Лайк снят")):
+            self.say(phrase)
+            self.assertEqual(self.api.marks.pop(), call)
+            self.assertEqual(self.spoken.pop(), answer)
+            self.tts_done()
+            self.assertEqual(self.last, "resume")
+            self.assertTrue(self.wave.active)
+            self.assertEqual(self.agent.state.state, STATE_MEDIA)
+
+    def test_dislike_and_back(self):
+        self.start()
+        self.say("мне не нравится")
+        self.assertEqual(self.api.marks, [("1:7", True, False)])
+        self.assertEqual(self.last, "play https://cdn.test/2")
+        self.assertEqual(self.spoken, [])
+        self.assertEqual(self.types()[-1], "skip")
+        self.player_says("playing")
+        self.say("убери дизлайк")
+        self.assertEqual(self.api.marks[-1], ("1:7", True, True))
+        self.assertEqual(self.spoken, ["Дизлайк снят"])
+        self.tts_done()
+        self.assertEqual(self.last, "resume")
+        self.say("убери дизлайк")
+        self.assertEqual(self.api.marks[-1], ("2:7", True, True))
+
+    def test_mark_failed(self):
+        self.start()
+        for kind, answer in (
+                (AUTH, "В Яндекс Музыку нужно войти заново"),
+                (NETWORK, "Нет связи с Яндекс Музыкой"),
+                (SERVICE, "Яндекс Музыка сейчас не отвечает")):
+            self.api.mark_error = YawaveError("", kind)
+            for phrase in ("лайк", "дизлайк"):
+                self.say(phrase)
+                self.assertEqual(self.spoken.pop(), answer)
+                self.tts_done()
+                self.assertEqual(self.last, "resume")
+        self.assertEqual(self.wave.track["id"], "1")
+
+    def test_disliked_song_stays_without_connection(self):
+        self.start()
+        self.api.broken = {"2": YawaveError("", NETWORK)}
+        self.say("дизлайк")
+        self.assertEqual(self.spoken, [NO_NEXT_TEXT])
+        self.tts_done()
+        self.assertEqual(self.last, "resume")
+
+    def test_like_while_the_player_restarts(self):
+        self.start()
+        self.lose_player()
+        self.assertEqual(self.wave.intent("поставь лайк").get("text"),
+                         LOST_TEXT)
+
+    def test_like_the_found_song(self):
+        self.api.songs = {"кино": [song(50, "Кино")]}
+        self.say("включи песню кино")
+        self.player_says("playing")
+        self.say("поставь лайк")
+        self.assertEqual(self.api.marks, [("50:7", False, False)])
+
+    def test_like_without_song(self):
+        self.say("поставь лайк")
+        self.assertEqual(self.spoken, [NO_MARK_TEXT])
+        self.tts_done()
+        self.assertEqual(self.agent.state.state, STATE_BASE)
+        self.quiet(self.radio.start, Catalog.stations[0])
+        self.player_says("playing")
+        self.say("дизлайк")
+        self.assertEqual(self.spoken, [NO_MARK_TEXT] * 2)
+        self.tts_done()
+        self.assertEqual(self.last, "resume")
+        for text in ("мне нравится", "больше не включай", "лай"):
+            self.assertIsNone(self.wave.intent(text), text)
+        self.assertEqual(self.api.marks, [])
+
+    def test_taste_in_a_dialog_is_for_the_assistant(self):
+        self.start()
+        self.assertIsNone(self.wave.intent("мне нравится", True))
+        self.assertIsNone(self.wave.intent("мне не нравится", True))
+        self.assertEqual(self.api.marks, [])
+        self.assertIsNotNone(self.quiet(
+            self.wave.intent, "поставь лайк", True))
 
     def test_what_is_playing(self):
         self.start()

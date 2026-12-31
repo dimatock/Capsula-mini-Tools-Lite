@@ -30,6 +30,18 @@ ERROR_TEXTS = {
     REGION: "Яндекс Музыка не работает в этой стране",
     NETWORK: "Нет связи с Яндекс Музыкой",
 }
+LIKE = "like"
+DISLIKE = "dislike"
+UNLIKE = "unlike"
+UNDISLIKE = "undislike"
+MARK_TEXTS = {
+    LIKE: "Лайк поставлен",
+    UNLIKE: "Лайк снят",
+    UNDISLIKE: "Дизлайк снят",
+}
+NO_MARK_TEXT = "Лайки работают только для песен из Яндекс Музыки"
+NO_NEXT_TEXT = "Дизлайк поставлен, но следующая песня не загрузилась"
+LOST_TEXT = "Плеер сейчас не отвечает"
 
 PLAY_STEMS = ("включ", "постав", "запусти", "давай", "хочу",
               "послуша", "оставь", "играй")
@@ -53,7 +65,7 @@ NAME_STEMS = ("морт", "март")
 NOT_TITLES = (
     "на паузу", "на повтор", "сначала", "заново", "снова", "еще раз",
     "громче", "погромче", "тише", "потише", "дальше", "другую",
-    "следующую", "любую", "какую нибудь",
+    "следующую", "любую", "какую нибудь", "лайк",
 )
 # «Включи песню чуть громче», «найди песню и скажи, кто поёт».
 NOT_TITLE_STEMS = (
@@ -65,6 +77,32 @@ NEXT_STEMS = ("песн", "тр", "тык", "тейк", "музык", "комп�
 SKIP_STEMS = ("переключ", "пропуст")
 NEXT_HELPERS = FILLERS + (
     "пожалуйста", "эту", "этот", "на", "давай", "можешь", "можете")
+LIKE_WORDS = ("лайк", "лаик", "like")
+DISLIKE_STEMS = ("дизла", "дисла", "дезла", "dislike")
+# Обрывки слова «лайк» в записи TinyASR: годятся, только если играет песня.
+LIKE_MISHEARD = ("лай", "лайф")
+UNLIKE_MISHEARD = "уберила"
+FAVORITE_STEMS = ("любим", "избран", "вызбран")
+TASTE_STEMS = ("нравит", "нравят", "понрави")
+SET_STEMS = ("постав", "ставь")
+ADD_STEMS = ("добав", "сохрани")
+BAN_WORDS = ("включай", "включая", "включает", "включать", "включайте",
+             "ставь", "ставить")
+REMOVE_WORDS = (
+    "убери", "уберите", "убрать", "убирай", "побери", "забери", "сними",
+    "снимите", "снять", "удали", "удалите", "удалить", "отмени",
+    "отмените", "отменить", "отмена")
+THIS_WORDS = ("эту", "эта", "этой", "этот", "этому", "этого", "это")
+MARK_HELPERS = THIS_WORDS + (
+    "а", "ну", "и", "же", "ты", "мне", "нам", "у", "на", "еще", "раз",
+    "теперь", "сейчас", "давай", "можешь", "можете", "может", "слушай",
+    "ладно", "пожалуйста", "да", "нет", "песню", "песня", "песне", "песни",
+    "трек", "трека", "треку", "треки", "композицию", "композиция",
+    "композиции", "музыку", "музыка", "музыке", "музыки", "ее", "его",
+    "ей", "ему", "она", "он", "в", "вы", "из", "с", "мой", "мои", "моих",
+    "мое", "больше", "никогда", "очень", "совсем", "вообще", "последний")
+# Имя колонки TinyASR коверкает, но начало остаётся: «Молчи, поставь лайк».
+NAME_LETTERS = ("м", "m")
 INFO_PHRASES = (
     "что играет", "что сейчас играет", "что это играет", "кто играет",
     "кто поет", "кто это поет", "кто это", "что за песня", "что за песню",
@@ -151,6 +189,8 @@ def wants_song(text):
     for word in words:
         if _starts(word, NOT_TITLE_STEMS):
             return None
+    if len(words) == 1 and _starts(title, DISLIKE_STEMS):
+        return None
     return title
 
 
@@ -178,6 +218,91 @@ def wants_next(text):
                 or (skip and _starts(rest[0], ("песн", "трек"))))
     return ((rest[0].startswith("следующ") or rest[0].startswith("друг"))
             and _starts(rest[1], NEXT_STEMS))
+
+
+def wants_mark(text):
+    """Отметка из «поставь лайк», «мне не нравится», «убери лайк».
+
+    Возвращает `(отметка, названа ли она прямо)`. «Мне нравится» и
+    «больше не включай» без играющей песни значат что-то другое.
+    """
+    nothing = None, False
+    if is_question(text):
+        return nothing
+    for part in ("диз", "дис"):
+        text = text.replace(part + " лайк", "дизлайк")
+    words = text.split()
+    while words and (words[0] in SONG_LEADS
+                     or _starts(words[0], NAME_STEMS)):
+        words.pop(0)
+    like = dislike = favorite = taste = False
+    put = add = ban = remove = False
+    strange = misheard = forward = False
+    for index, word in enumerate(words):
+        if (_starts(word, SET_STEMS + ADD_STEMS) or word in BAN_WORDS):
+            if _is_past(word):
+                return nothing
+            put = put or _starts(word, SET_STEMS)
+            add = add or _starts(word, ADD_STEMS)
+            ban = ban or word in BAN_WORDS
+        elif _starts(word, DISLIKE_STEMS):
+            dislike = True
+        elif word in LIKE_WORDS or (word == "лайка" and remove):
+            like = True
+        elif word in LIKE_MISHEARD:
+            like = misheard = True
+        elif word == UNLIKE_MISHEARD:
+            like = remove = misheard = True
+        elif _starts(word, FAVORITE_STEMS):
+            favorite = True
+        elif _starts(word, TASTE_STEMS):
+            taste = True
+        elif word in REMOVE_WORDS:
+            remove = True
+        elif word == "дальше" or word.startswith("следующ"):
+            forward = True
+        elif not (word == "не" or word in MARK_HELPERS
+                  or word.startswith("текущ")):
+            if index or not _starts(word, NAME_LETTERS):
+                return nothing
+            strange = True
+    named = like or dislike or favorite
+    this = False
+    for word in words:
+        this = this or word in THIS_WORDS
+    if has_start(text, ("музык",)) and not this:
+        return nothing          # «мне нравится музыка» - не про эту песню
+    result = None
+    if taste:
+        # Чужое первое слово меняет смысл: «маме нравится эта песня».
+        if named or strange or put or add or ban or remove:
+            return nothing
+        if "не" not in words:
+            result = LIKE
+        elif _dislikes(words):
+            result = DISLIKE
+        named = False
+    elif "не" in words:
+        if (ban and not named and not remove and not add
+                and "песни" not in words
+                and (this or "больше" in words or "никогда" in words)):
+            result = DISLIKE
+    elif (ban and not put) or (like and dislike):
+        return nothing
+    elif dislike:
+        result = UNDISLIKE if remove else DISLIKE
+    elif like or (favorite and (add or remove) and not put):
+        result = UNLIKE if remove else LIKE
+        named = not misheard
+    if result is None or (forward and result != DISLIKE):
+        return nothing
+    return result, named
+
+
+def _dislikes(words):
+    """Стоит ли «не» прямо перед «нравится»; «не очень» - не дизлайк."""
+    after = words[words.index("не") + 1:]
+    return bool(after) and _starts(after[0], TASTE_STEMS)
 
 
 def _ticks():
@@ -225,6 +350,7 @@ class WaveModule:
         self._renewed = False   # ссылку на этот трек уже просили заново
         self._next_at = None    # отложенный переход к следующему треку
         self._later = []
+        self._disliked = None   # последний дизлайк: его могли расслышать зря
 
     @property
     def active(self):
@@ -233,11 +359,22 @@ class WaveModule:
 
     # --- фразы и кнопки ----------------------------------------------
 
-    def intent(self, text):
-        """Событие для фразы про волну или `None`."""
+    def intent(self, text, talking=False):
+        """Событие для фразы про волну или `None`.
+
+        `talking` - идёт диалог: «мне нравится» там говорят помощнику.
+        """
         asked, exact = wants_wave(text)
         if asked and (exact or self.active or self.connected()):
             return self.play()
+        mark, named = wants_mark(text)
+        if mark is not None and self.active:
+            if not (talking and has_start(text, TASTE_STEMS)):
+                return self.mark(mark)
+        elif named:
+            lost = self.track is not None and self.radio.lost
+            return Event(RADIO_INFO, playing=False,
+                         text=LOST_TEXT if lost else NO_MARK_TEXT)
         if not self.active:
             return None
         if wants_next(text):
@@ -301,6 +438,30 @@ class WaveModule:
                 return self._explain(exc)
             return self._stop(exc)
         return self._start(track)
+
+    def mark(self, mark):
+        """Лайк или дизлайк играющей песне; после дизлайка - следующая.
+
+        «Убери дизлайк» относится к песне, которую он выключил.
+        """
+        dislike = mark in (DISLIKE, UNDISLIKE)
+        remove = mark in (UNLIKE, UNDISLIKE)
+        key = self.track["key"]
+        if mark == UNDISLIKE and self._disliked:
+            key = self._disliked
+        try:
+            self.wave.api.mark(key, dislike, remove)
+        except Exception as exc:
+            return self._explain(exc)
+        print("WAVE mark", mark, key)
+        if dislike:
+            self._disliked = None if remove else key
+        if mark == DISLIKE:
+            event = self.skip()
+            if event.kind == RADIO_INFO:
+                event = Event(RADIO_INFO, playing=True, text=NO_NEXT_TEXT)
+            return event
+        return Event(RADIO_INFO, playing=True, text=MARK_TEXTS[mark])
 
     def _info(self):
         text = speech_text(self.track["title"], keep_dash=True)
