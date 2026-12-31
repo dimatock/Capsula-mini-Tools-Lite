@@ -335,8 +335,10 @@ class RadioModule:
 
     def _service_failed(self):
         station = self.station
+        track = station is not None and station.get("track")
         if station is not None and (self._playing is not None
-                                    or self._suspended):
+                                    or self._suspended
+                                    or (track and self._starting)):
             self._lost_station = station
             self._lost_suspended = bool(self._suspended)
         else:
@@ -352,9 +354,30 @@ class RadioModule:
         self._prepared = False
         self._released = False
         self._prepare_started_ms = None
-        self.station = None
+        if not track or self._lost_station is not None:
+            # Доигравшая песня остаётся: за ней волна включит следующую.
+            self.station = None
         self._error = "плеер не отвечает"
         return Event(RADIO_FAILED, error=self._error, service_lost=True)
+
+    @staticmethod
+    def _still_there(station, status):
+        """Плеер не перезапускался, а лишь долго не отвечал.
+
+        Он занят, пока ждёт DNS или доигрывает хвост песни. Включить
+        станцию заново значило бы начать песню сначала.
+        """
+        if status.get("url") != station.get("url"):
+            return False
+        state = status.get("state")
+        if state == "idle":
+            return bool(station.get("track") and status.get("finished"))
+        return state in ("playing", "opening", "buffering")
+
+    @property
+    def lost(self):
+        """Сервис плеера сейчас не отвечает."""
+        return self._service_lost
 
     def poll(self, now_ms=None):
         if not self._opened or self.client is None:
@@ -379,10 +402,14 @@ class RadioModule:
                 lost = self._lost_station
                 self._lost_station = None
                 self._lost_suspended = False
-                try:
-                    self.start(lost, mark=False)
-                except Exception:
-                    pass
+                if self._still_there(lost, status):
+                    self.station = lost
+                    self._was_active = True
+                else:
+                    try:
+                        self.start(lost, mark=False)
+                    except Exception:
+                        pass
         state = status.get("state")
         url = status.get("url")
         error = status.get("error")
@@ -439,9 +466,10 @@ class RadioModule:
             self._prepare_started_ms = None
             if (self.station is not None
                     and self.station.get("url") == url):
-                self._clear_unavailable(self.station)
-                self.last_station = self.station
-                save_last(self.state_path, self.station)
+                if not self.station.get("track"):
+                    self._clear_unavailable(self.station)
+                    self.last_station = self.station
+                    save_last(self.state_path, self.station)
             events.append(Event(RADIO_STARTED, station=station, url=url))
         stale_error = bool(
             self.station is not None and url
@@ -520,7 +548,8 @@ class RadioModule:
                 and not self._prepared and not self._released
                 and not idle_failed and not failed_now):
             self._playing = None
-            events.append(Event(RADIO_STOPPED, station=station))
+            events.append(Event(
+                RADIO_STOPPED, station=station, url=station_url))
         self._suspended = bool(status.get("suspended"))
         # Об ошибке уже сообщили: переход error → idle - не остановка,
         # иначе RADIO_STOPPED оборвал бы речь помощника.
@@ -531,7 +560,7 @@ class RadioModule:
     # --- примитивы ---------------------------------------------------
 
     def _mark_unavailable(self, station, reason):
-        if not station:
+        if not station or station.get("track"):
             return
         try:
             mark_unavailable(self.unavailable, station, reason)
@@ -592,7 +621,8 @@ class RadioModule:
         """Исключить текущую станцию и убрать её из последней/выбора."""
         self._require()
         station = self.station
-        if not station or not station.get("url"):
+        if (not station or not station.get("url")
+                or station.get("track")):
             return None
         try:
             mark_excluded(self.excluded, station)

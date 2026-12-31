@@ -359,7 +359,7 @@ class MPLibs(Base):
         for package in ("micro_hal", "micro_tts", "micro_asr",
                         "micro_server", "micro_ww", "micro_ui",
                         "micro_agent", "micro_llm", "micro_radio",
-                        "micro_player"):
+                        "micro_player", "micro_yawave"):
             self.assertEqual(
                 tree.read(base + "/" + package + "/__init__.py"),
                 asset_bytes("micro_p_libs/" + package + "/__init__.py"))

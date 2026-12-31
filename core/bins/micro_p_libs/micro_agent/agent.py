@@ -85,6 +85,9 @@ STOP_HELPERS = (
     "радио", "музыку", "музыка", "плеер", "проигрыватель", "станцию",
     "песню", "трек", "воспроизведение", "все", "это", "эту", "а", "ну",
     "уже", "сейчас", "давай", "пожалуйста",
+    # «Выключи мою волну» в записи TinyASR.
+    "мою", "моя", "мои", "мой", "яндекс", "волну", "волна", "вольну",
+    "вальну", "валну", "вагнул", "ванну",
 )
 CANCEL_PHRASES = (
     "отмена", "отмени", "хватит", "не надо", "ничего", "выход",
@@ -421,6 +424,19 @@ class Agent:
         return Event(ev.RADIO_PREPARING, station=station,
                      reason="direct")
 
+    def _is_stale(self, event):
+        """Событие о песне или станции, вместо которой уже включили другую."""
+        if getattr(event, "kind", None) not in (
+                ev.RADIO_STARTED, ev.RADIO_STOPPED, ev.RADIO_FAILED):
+            return False
+        radio = self.services.get("radio")
+        url = event.get("url")
+        if radio is None or not url or not hasattr(radio, "station"):
+            return False
+        if radio.station is None:
+            return event.kind == ev.RADIO_STARTED   # уже выключили
+        return radio.station.get("url") != url
+
     def _radio_event(self, event):
         """Ошибка радио: выбрать замену и подготовить без анонса.
 
@@ -512,6 +528,12 @@ class Agent:
             return Event(ev.CANCEL)
         if only_words(normalized, STOP_WORDS, (), STOP_HELPERS):
             return self._stop_all()
+        wave = self.services.get("wave")
+        if wave is not None:
+            # Раньше команд: в названии песни могут быть их слова.
+            event = wave.song(normalized)
+            if event is not None:
+                return event
         if self.command_context is not None:
             command = parse_command(normalized)
             if command is not None:
@@ -528,6 +550,10 @@ class Agent:
                     mode = STATE_BASE
                 return Event(ev.COMMAND_EXECUTED,
                              ack=command.ack(), mode=mode)
+        if wave is not None:
+            event = wave.intent(normalized)
+            if event is not None:
+                return event
         return self._radio_intent(normalized)
 
     def handle(self, events):
@@ -540,8 +566,13 @@ class Agent:
         incoming = self.pending + events
         self.pending = []
         prepared = []
+        wave = self.services.get("wave")
         for event in incoming:
+            if self._is_stale(event):
+                continue
             replacement = self._commands_for(event)
+            if replacement is None and wave is not None:
+                replacement = wave.on_event(event)
             if replacement is None:
                 replacement = self._radio_event(event)
             elif getattr(replacement, "kind", None) == ev.RADIO_FAILED:
@@ -560,7 +591,7 @@ class Agent:
 
     def attach(self, ui=None, audio=None, speech=None, tts=None,
                assistant=None, network=None, web=None, buttons=None,
-               router=None, radio=None):
+               router=None, radio=None, wave=None):
         """Подключить сервисы и их обработчики команд."""
         if buttons is not None:
             self.services["buttons"] = buttons
@@ -602,6 +633,10 @@ class Agent:
                 radio, data))
             self.on("radio_stop", lambda data: self._radio_call(
                 radio, "stop"))
+        if wave is not None:
+            self.services["wave"] = wave
+            wave.ready = lambda: self.state.state == STATE_MEDIA
+            self.add(wave)
         if network is not None:
             self.services["network"] = network
             self.add(network)
@@ -913,7 +948,12 @@ class Agent:
         state = self._radio_state()
         try:
             if state == "suspended":
-                return bool(radio.resume())
+                resumed = bool(radio.resume())
+                if resumed and self.state.state in (
+                        STATE_BASE, STATE_BT_MODE):
+                    # Иначе колонка не узнает, что музыка снова играет.
+                    self.post(Event(ev.RADIO_STARTED))
+                return resumed
             if state in ("playing", "ready", "opening", "buffering"):
                 return bool(radio.suspend())
         except Exception as exc:
@@ -924,6 +964,12 @@ class Agent:
         radio = self.services.get("radio")
         if radio is None:
             return False
+        wave = self.services.get("wave")
+        if wave is not None and wave.active:
+            event = wave.skip()
+            if event.kind != ev.RADIO_INFO:
+                self.post(event)
+            return True
         try:
             station = radio.pick_random()
         except Exception as exc:
@@ -1358,6 +1404,14 @@ def build_radio(settings):
     return RadioModule(settings)
 
 
+def build_wave(settings, radio):
+    """«Моя волна» поверх радио; выключена или нет радио - `None`."""
+    if radio is None or not settings.get_bool("yawave", "enabled", True):
+        return None
+    from micro_agent.modules.wave import WaveModule
+    return WaveModule(radio)
+
+
 def build_buttons(settings):
     """Кнопки по настройкам `[keys]`; выключены - `None`."""
     if not settings.get_bool("keys", "enabled", True):
@@ -1504,7 +1558,8 @@ def main():
     agent = Agent(config=config, state=state, names=wake_names(settings))
     agent.attach(ui=ui, audio=audio, speech=speech, tts=tts,
                  assistant=assistant, network=network,
-                 buttons=buttons, router=router, radio=radio)
+                 buttons=buttons, router=router, radio=radio,
+                 wave=build_wave(settings, radio))
     agent.on("error", lambda data: print(
         "AGENT ERROR", data.get("message")))
 

@@ -119,6 +119,9 @@ DEFAULTS = {
         "unavailable": "radio_unavailable.json",
         "excluded": "radio_excluded.json",
     },
+    "yawave": {
+        "enabled": "true",
+    },
     "keys": {
         "enabled": "true",
         "debounce_ms": "40",
@@ -132,7 +135,8 @@ DEFAULTS = {
 }
 
 SECTION_ORDER = ("agent", "network", "server", "ui", "ww", "llm",
-                 "memory", "weather", "asr", "tts", "player", "radio", "keys", "audio")
+                 "memory", "weather", "asr", "tts", "player", "radio",
+                 "yawave", "keys", "audio")
 
 INT_KEYS = {
     ("agent", "tick_ms"): (1, 1000),
@@ -199,6 +203,7 @@ BOOL_KEYS = (
     ("radio", "auto_next"),
     ("radio", "announce"),
     ("radio", "announce_auto"),
+    ("yawave", "enabled"),
     ("player", "enabled"),
 )
 CHOICES = {

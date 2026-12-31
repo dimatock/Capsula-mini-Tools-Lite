@@ -4,7 +4,7 @@
 это `/home/microp`. Содержимое комплекта раскладывается как есть:
 `micro_hal/`, `micro_tts/`, `micro_asr/`, `micro_server/`,
 `micro_ww/`, `micro_ui/`, `micro_agent/`, `micro_llm/`,
-`micro_radio/`, `micro_player/` и общий `README.md`; служебный
+`micro_radio/`, `micro_player/`, `micro_yawave/` и общий `README.md`; служебный
 `SHA256SUMS` не копируется.
 
 У каждого пакета свои `bins/`; `micro_hal` ищет библиотеки по путям

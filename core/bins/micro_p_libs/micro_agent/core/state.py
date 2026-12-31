@@ -382,7 +382,9 @@ class StateMachine:
         was_speak = self.state == STATE_SPEAK
         self._reset_dialog()
         self._clear_pending()
-        self.preparing_station = station
+        if _get(event, "reason") != "wave":
+            # Песню во время загрузки ставят на паузу, а не выключают.
+            self.preparing_station = station
         excluded = _get(event, "excluded_station")
         self.preparing_excluded = (
             excluded if isinstance(excluded, str) and excluded else None)
@@ -462,6 +464,9 @@ class StateMachine:
         return self._radio_speak(event, RADIO_NOT_PLAYING_TEXT)
 
     def _radio_started(self):
+        if self.state in (STATE_WAKE, STATE_ASR, STATE_THINK, STATE_SPEAK):
+            # Новость опоздала: разговор начался и музыка уже на паузе.
+            return []
         self._clear_pending()
         self.return_mode = STATE_MEDIA
         self.state = STATE_MEDIA

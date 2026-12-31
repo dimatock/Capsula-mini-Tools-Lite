@@ -93,6 +93,7 @@ Three supervised processes, started by `core/bins/S97micro_player.sh`, `S98micro
 - LLM tools are `(OpenAI schema, handler)` pairs collected in `build_llm_options` (see `micro_weather`). They work only with `engine=openai` through `ask()`. Handlers should return a non-empty string.
 - A new setting goes into `DEFAULTS` and the validation tables in `settings.py`, the code that reads it (mostly `agent.py`, for radio and player `modules/radio.py`), and `core/bins/config/a_settings.ini`.
 - The system prompt is limited to 2000 characters including the age-limit prefix and assistant-name suffix; `build_llm` reduces the file's limit to make room for them. The date and time line (`clock_text`) is added per request on top of the limit.
+- «Моя волна» (`modules/wave.py` over `micro_yawave`) plays tracks through `RadioModule` as stations with `track: True`; it is active only while `radio.station` is its own track, so anything that stops or replaces the station ends it.
 - A new UI mode goes into `MODES` in both `micro_ui/ring.py` and `micro_agent/modules/ui_client.py`, and into `micro_ui/core.py` as persistent or transient. A transient mode also needs `MODE_LEASE_MS` and a face in `MODE_FACES`, otherwise it fails or freezes; no test covers this.
 - Russian error texts in `micro_player` are parsed by `micro_agent/modules/radio.py`; do not reword them.
 

@@ -191,7 +191,9 @@ Enter; пункт `10` доступен. В строке каждого пунк
   - `micro_radio` - каталог станций из m3u, поиск, исключение,
     последняя станция;
   - `micro_player` - отдельный процесс плеера `127.0.0.1:8767`:
-    потоки по URL, MP3/AAC/OGG/Opus/FLAC/WAV, HLS, метаданные трека.
+    потоки по URL, MP3/AAC/OGG/Opus/FLAC/WAV, HLS, метаданные трека;
+  - `micro_yawave` - «Моя волна» Яндекс Музыки (нужна подписка Плюс и
+    [вход в аккаунт](core/bins/micro_p_libs/micro_yawave/README.md)).
 - **Экран и кольцо:** `micro_ui` - отдельный процесс дисплея и кольца
   `127.0.0.1:8766`: часы, смайлы, дата, спектр музыки.
 - **Агент:** `micro_agent` - связывает всё вместе: ключевое слово,
@@ -200,8 +202,8 @@ Enter; пункт `10` доступен. В строке каждого пунк
   `/api/status` на `:8080`.
 
 `micro_tts`, `micro_asr`, `micro_ww`, `micro_ui`, `micro_radio`,
-`micro_player`, `micro_agent`, `micro_llm` и `micro_server` имеют
-свои README в папках пакетов.
+`micro_player`, `micro_yawave`, `micro_agent`, `micro_llm` и
+`micro_server` имеют свои README в папках пакетов.
 
 `micropython` пересобран: куча GC 8 МБ по умолчанию (было 2 МБ),
 `-X heapsize=N` переопределяет.

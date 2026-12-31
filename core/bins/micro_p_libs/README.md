@@ -1,6 +1,6 @@
 # micro_p_libs: библиотеки MicroPython для колонки
 
-Комплект из 10 библиотек для MicroPython на VK Капсуле Мини. Патч
+Комплект из 11 библиотек для MicroPython на VK Капсуле Мини. Патч
 `mplibs` кладёт их в `/home/microp`, после чего на колонке работают
 голосовой помощник, радио и плеер, дисплей и кольцо, управление
 железом.
@@ -11,6 +11,8 @@
   речи, ответы через LLM и озвучка.
 - **Радио и музыка.** Каталог станций из m3u, поиск, последняя
   станция, исключение станций, плеер отдельным процессом.
+- **«Моя волна» и песни по названию.** Персональный поток и поиск Яндекс
+  Музыки по подписке Плюс.
 - **Дисплей и кольцо.** Часы, дата, смайлы, яркость, спектр музыки.
 - **Железо.** Дисплей, кольцо, кнопки, датчик света, микрофоны, звук,
   Bluetooth и Wi-Fi.
@@ -27,8 +29,9 @@
 | [`micro_llm`](micro_llm/README.md) | 0.1.6 | ответы через DeepSeek, OpenAI-совместимый сервис или `fake` |
 | [`micro_ui`](micro_ui/README.md) | 0.4.2 | отдельный процесс дисплея и кольца: часы, смайлы, оверлеи, спектр музыки |
 | [`micro_radio`](micro_radio/README.md) | 0.9.4 | каталог станций, поиск, выбор, исключение и недоступность станций |
-| [`micro_player`](micro_player/README.md) | 0.17.2 | отдельный процесс плеера: потоки по URL, файлы, HLS, метаданные трека |
-| [`micro_agent`](micro_agent/README.md) | 0.1.64 | помощник: связывает ключевое слово, вопрос, ответ, радио, кнопки и настройки |
+| [`micro_player`](micro_player/README.md) | 0.18.0 | отдельный процесс плеера: потоки по URL, файлы, HLS, метаданные трека |
+| [`micro_yawave`](micro_yawave/README.md) | 0.1.0 | «Моя волна» Яндекс Музыки: очередь треков, ссылки и вход в аккаунт |
+| [`micro_agent`](micro_agent/README.md) | 0.1.65 | помощник: связывает ключевое слово, вопрос, ответ, радио, кнопки и настройки |
 | [`micro_server`](micro_server/README.md) | 0.1.0 | веб-страница состояния и JSON `/api/status` на `:8080` |
 
 ## Что где применяется
@@ -97,6 +100,8 @@
 - `/home/radio_state.json` - последняя станция.
 - `/home/radio_unavailable.json` - станции, которые не запустились.
 - `/home/radio_excluded.json` - исключённые станции.
+- `/home/yandex_music_token` - вход в Яндекс Музыку, создаёт
+  `micro_yawave.login`.
 - `/home/microp/logs/` - логи сервисов и их supervisor.
 
 Шаблоны `.env`, `system.txt`, `a_settings.ini` и `radio.txt` лежат в
@@ -119,6 +124,7 @@
 /home/microp/micro_llm/          пакет
 /home/microp/micro_radio/        пакет
 /home/microp/micro_player/       пакет + bins
+/home/microp/micro_yawave/       пакет
 ```
 
 `/home/microp` уже входит в `MICROPYPATH`: переменная задаётся в
@@ -132,6 +138,7 @@
 ```sh
 tar -cf - micro_hal micro_tts micro_asr micro_server micro_ww \
     micro_ui micro_agent micro_llm micro_radio micro_player \
+    micro_yawave \
     | ssh capsula@IP 'cd /home/microp && tar -xf - --overwrite'
 ```
 
@@ -142,7 +149,8 @@ ssh capsula@IP \
     'chown -R root:root /home/microp/micro_hal /home/microp/micro_tts \
      /home/microp/micro_asr /home/microp/micro_server /home/microp/micro_ww \
      /home/microp/micro_ui /home/microp/micro_agent /home/microp/micro_llm \
-     /home/microp/micro_radio /home/microp/micro_player'
+     /home/microp/micro_radio /home/microp/micro_player \
+     /home/microp/micro_yawave'
 ```
 
 ## Технические подробности
