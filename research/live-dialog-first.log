@@ -1,0 +1,90 @@
+WW threshold 0.9 window 3 cooldown 1000 music_mic speex music_threshold 0.5 music_window 8 confirm_model /home/microp/micro_ww/models/20261228135801_Морти.json confirm_threshold 0.95 confirm_mode any confirm_floor 0.1
+ASR tinyasr threshold -55.0 min_speech 0.13 silence 1.5 quick 0.6 preroll 5.0 fallback yandexv1
+VOLUME restore 50
+KEYS combo_hold 750
+LLM kimi-k3.2-flash stream True ttl 600 с
+RADIO 2252 /home/radio.txt
+DIALOG on
+AGE limit 120
+READY
+WW stats mono best 0.50 peak 0.57 level -60 lost 0 away 55 read 42
+WAKE 0.92 level -38 confirm 0.38
+ASR lead 5000 gap 1
+ASR took load 1512 decode 1974 wait 2491
+ASR: расскажи про Луну...
+ASR text 20
+SPEAK 113
+TURN quiet 1500 asr 1353 llm 2537 net 329 tts 2388 total 8145
+ASR cancel
+WAKE 0.92 level -38 confirm 0.91
+ASR lead 2840 gap 1
+ASR took load 1579 decode 2158 wait 2708
+ASR: какая погода...
+ASR text 15
+SPEAK 75
+TURN quiet 1500 asr 1566 llm 5049 net 261 tts 1506 total 10024
+DIALOG ask
+ASR cancel
+DIALOG end
+WAKE 0.97 level -35 confirm 0.84
+ASR lead 2600 gap 1
+ASR took load 1521 decode 1107 wait 1118
+ASR: Который час?
+ASR text 12
+SPEAK 30
+TURN quiet 1420 asr 8 llm 2261 net 269 tts 906 total 4968
+DIALOG ask
+ASR cancel
+DIALOG end
+WAKE 0.99 level -36 confirm 0.65
+ASR lead 4880 gap 1
+ASR took load 1516 decode 954 wait 961
+ASR: какая завтра погода?
+ASR text 20
+SPEAK 56
+TURN quiet 1300 asr 12 llm 2298 net 276 tts 1200 total 5183
+DIALOG ask
+ASR took load 1527 decode 37 wait 70
+ASR empty: speech True bytes 89600 duration 2.8
+ASR empty
+DIALOG end
+WAKE 0.98 level -35 confirm 0.61
+ASR lead 5000 gap 1
+ASR took load 1581 decode 2853 wait 2891
+ASR: расскажи коротко, как устроена радуга.
+ASR text 38
+ASR heard 45
+SPEAK 89
+TURN quiet 1500 asr 1755 llm 2461 net 267 tts 2050 total 8137
+REPLY phrases 2 gap 563
+DIALOG ask
+ASR took load 1536 decode 33 wait 48
+ASR empty: speech True bytes 85120 duration 2.66
+ASR empty
+DIALOG end
+WW blocked 0.04 level -37 confirm 1.00
+WAKE 0.91 level -33 confirm 0.08
+ASR lead 5000 gap 1
+ASR took load 1518 decode 2738 wait 2771
+ASR: расскажи подробную историю космонавтики.
+ASR text 40
+ASR heard 50
+SPEAK 199
+TURN quiet 1500 asr 1585 llm 3495 net 456 tts 3195 total 10148
+ASR took load 1518 decode 33 wait 79
+ASR empty: speech True bytes 85120 duration 2.66
+ASR empty
+ASR took load 1547 decode 1628 wait 1651
+ASR: Морти, расскажи подробную историю космонавтики.
+ASR text 47
+SPEAK 49
+TURN quiet 1500 asr 456 llm 3003 net 461 tts 1440 total 6810
+ASR took load 1532 decode 374 wait 400
+ASR: Который час?
+ASR text 12
+SPEAK 38
+TURN quiet 700 asr 2 llm 1909 net 270 tts 899 total 3896
+DIALOG ask
+ASR cancel
+DIALOG end
+WW blocked 0.01 level -52 confirm 0.97
