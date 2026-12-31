@@ -24,14 +24,14 @@
 |---|---:|---|
 | [`micro_hal`](micro_hal/README.md) | 0.2.6 | доступ к железу: дисплей, кольцо, кнопки, свет, NTP, громкость, микрофоны, динамик, Bluetooth, Wi-Fi |
 | [`micro_ww`](micro_ww/README.md) | 0.1.10 | локальное распознавание ключевой фразы без сети |
-| [`micro_asr`](micro_asr/README.md) | 0.3.1 | распознавание речи через Yandex SpeechKit или TinyASR на колонке, запись с микрофона и отмена записи |
-| [`micro_tts`](micro_tts/README.md) | 0.4.0 | синтез речи (Edge TTS), MP3-плеер и кэш |
-| [`micro_llm`](micro_llm/README.md) | 0.1.6 | ответы через DeepSeek, OpenAI-совместимый сервис или `fake` |
+| [`micro_asr`](micro_asr/README.md) | 0.3.2 | распознавание речи через Yandex SpeechKit или TinyASR на колонке, запись с микрофона и отмена записи |
+| [`micro_tts`](micro_tts/README.md) | 0.4.1 | синтез речи (Edge TTS), MP3-плеер и кэш |
+| [`micro_llm`](micro_llm/README.md) | 0.1.7 | ответы через DeepSeek, OpenAI-совместимый сервис или `fake` |
 | [`micro_ui`](micro_ui/README.md) | 0.4.2 | отдельный процесс дисплея и кольца: часы, смайлы, оверлеи, спектр музыки |
 | [`micro_radio`](micro_radio/README.md) | 0.9.4 | каталог станций, поиск, выбор, исключение и недоступность станций |
 | [`micro_player`](micro_player/README.md) | 0.18.0 | отдельный процесс плеера: потоки по URL, файлы, HLS, метаданные трека |
 | [`micro_yawave`](micro_yawave/README.md) | 0.1.1 | «Моя волна» Яндекс Музыки: очередь треков, ссылки и вход в аккаунт |
-| [`micro_agent`](micro_agent/README.md) | 0.1.66 | помощник: связывает ключевое слово, вопрос, ответ, радио, кнопки и настройки |
+| [`micro_agent`](micro_agent/README.md) | 0.1.67 | помощник: связывает ключевое слово, вопрос, ответ, радио, кнопки и настройки |
 | [`micro_server`](micro_server/README.md) | 0.1.0 | веб-страница состояния и JSON `/api/status` на `:8080` |
 
 ## Что где применяется

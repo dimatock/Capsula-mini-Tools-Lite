@@ -9,6 +9,7 @@ import time
 
 from micro_agent.address import cut_name, split_words
 from micro_agent.errors import AgentError
+from micro_agent.phrase import is_finished
 
 DEFAULT_MODEL = "/home/microp/micro_ww/models/hey_jarvis.json"
 DEFAULT_MIC_SOURCE = "mics"
@@ -88,7 +89,7 @@ class Speech:
                  max_seconds=DEFAULT_MAX_SECONDS,
                  asr_threshold_db=DEFAULT_ASR_THRESHOLD_DB,
                  asr_min_speech=DEFAULT_ASR_MIN_SPEECH,
-                 asr_silence=DEFAULT_ASR_SILENCE,
+                 asr_silence=DEFAULT_ASR_SILENCE, asr_quick=0.0,
                  threshold=None, window=None, cooldown_ms=None,
                  music_mic=MUSIC_MONO,
                  music_threshold=None, music_window=None,
@@ -109,6 +110,9 @@ class Speech:
             asr_min_speech, "asr_min_speech", 0.01, 10.0)
         self.asr_silence = _number(
             asr_silence, "asr_silence", 0.1, 10.0)
+        # Столько тишины хватает, если фраза звучит законченной; 0 - всегда
+        # ждать `asr_silence`.
+        self.asr_quick = _number(asr_quick, "asr_quick", 0.0, 10.0)
         self.threshold = threshold
         self.window = window
         self.cooldown_ms = cooldown_ms
@@ -130,6 +134,11 @@ class Speech:
         self.asr_fallback = str(asr_fallback or "").strip() or None
         self.asr_options = dict(asr_options or {})
         self.heard = ""
+        # Последний вопрос: когда замолчали, сколько после этого писали
+        # тишину и сколько ещё ждали разбора.
+        self.silent_ms = 0
+        self.quiet_ms = 0
+        self.wait_ms = 0
         self._held = None
         self._held_ms = 0
         self._held_music = False
@@ -314,15 +323,20 @@ class Speech:
             except Exception:
                 pass
 
-    def _question(self, text, wake):
-        """Отделить вопрос от разговора до имени."""
+    def _split(self, text):
+        """`(разговор до имени, вопрос)`."""
         words = getattr(self._asr, "words", None)
         words = words() if callable(words) else None
         if words is None:
-            return cut_name(text, self.names)
-        before, after = split_words(words, wake, self.names)
-        self.heard = before
-        return after
+            return "", cut_name(text, self.names)
+        return split_words(words, self._asr.lead_seconds, self.names)
+
+    def _finished(self, text):
+        return is_finished(text, self.names)
+
+    def _finished_after_name(self, text):
+        """То же, если запись началась с имени: его могли исказить."""
+        return self._finished(self._split(text)[1])
 
     def _log_asr(self):
         error = getattr(self._asr, "fallback_error", None)
@@ -333,6 +347,15 @@ class Speech:
         took = took() if callable(took) else ""
         if took:
             print("ASR took", took)
+
+    def _measure(self):
+        """Запомнить, из чего сложилась пауза после вопроса."""
+        ended = getattr(self._asr, "ended_ms", 0)
+        if not ended:
+            return
+        self.quiet_ms = int(self._asr.quiet_seconds * 1000)
+        self.silent_ms = ended - self.quiet_ms
+        self.wait_ms = _now_ms() - ended
 
     def capture(self, max_seconds=None, cancel=None, prompt=None):
         """Записать и распознать вопрос; после - снова слушать фразу.
@@ -352,6 +375,9 @@ class Speech:
         }
         if cancel is not None:
             options["cancel"] = cancel
+        if self.asr_quick:
+            options["quick"] = min(self.asr_quick, self.asr_silence)
+            options["finished"] = self._finished
         lead = b""
         try:
             if self._held is not None:
@@ -369,10 +395,12 @@ class Speech:
                 if self._held_music:
                     extra["drop_db"] = MUSIC_DROP_DB
                 extra.update(options)
+                if self.asr_quick:
+                    extra["finished"] = self._finished_after_name
                 text = self._asr.listen(**extra)
                 self._log_asr()
                 if text:
-                    text = self._question(text, self._asr.lead_seconds)
+                    self.heard, text = self._split(text)
                 if not text and not prompted:
                     # Сказали только имя: вопрос ещё впереди.
                     signal()
@@ -391,6 +419,7 @@ class Speech:
                               "duration", status.get("duration"))
                     except Exception:
                         pass
+            self._measure()
             return text
         except Exception as exc:
             try:
@@ -467,6 +496,7 @@ class Speech:
             "asr_threshold_db": self.asr_threshold_db,
             "asr_min_speech": self.asr_min_speech,
             "asr_silence": self.asr_silence,
+            "asr_quick": self.asr_quick,
             "threshold": self.threshold,
             "window": self.window,
             "cooldown_ms": self.cooldown_ms,

@@ -26,10 +26,12 @@ class Assistant:
 class LlmAssistant(Assistant):
     """Ответ через `micro_llm.LlmClient` (движок и сессия)."""
 
-    def __init__(self, client):
+    def __init__(self, client, streaming=False):
         if client is None:
             raise ValueError("нужен клиент LLM")
         self.client = client
+        # Говорить ответ по мере готовности: `stream()` вместо `ask()`.
+        self.streaming = bool(streaming)
 
     def ask(self, text, heard=""):
         if not isinstance(text, str) or not text.strip():
@@ -37,6 +39,15 @@ class LlmAssistant(Assistant):
         if not heard:
             return self.client.ask(text)
         return self.client.ask(text, prompt=HEARD_PROMPT.format(heard, text))
+
+    def stream(self, text, heard=""):
+        """Куски ответа по мере готовности."""
+        prompt = HEARD_PROMPT.format(heard, text) if heard else None
+        return self.client.stream(text, prompt=prompt)
+
+    def connect_ms(self):
+        """Сколько соединялись с моделью в последний раз."""
+        return getattr(self.client.engine(), "connect_ms", 0)
 
 
 class EchoAssistant(Assistant):

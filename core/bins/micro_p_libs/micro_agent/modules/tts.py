@@ -3,6 +3,10 @@
 Политика повторов: всего 3 попытки, пауза 5 с. После двух неудач
 движок пересоздаётся (новое соединение/сессия), затем ещё одна
 попытка. Токен `Sec-MS-GEC` считается на каждый запрос.
+
+Длинный ответ приходит фразами: `say(more=True)` играет первую,
+`add()` готовит следующие, пока звучит предыдущая, `finish()`
+говорит, что фраз больше не будет.
 """
 
 import time
@@ -18,6 +22,11 @@ DEFAULT_RECOVER_MS = 5000
 # только как запасной вариант для split=True.
 DEFAULT_SPLIT = False
 DEFAULT_CHUNK_CHARS = 90
+
+
+def _now_ms():
+    ticks = getattr(time, "ticks_ms", None)
+    return ticks() if ticks is not None else int(time.monotonic() * 1000)
 
 
 def _positive_int(value, name):
@@ -69,6 +78,13 @@ class Tts:
         self._sleep = sleep if sleep is not None else time.sleep
         self._active = False
         self._opened = False
+        self._queue = []        # готовые фразы, ждут своей очереди
+        self._more = False      # будут ли ещё фразы
+        self._held = False      # пауза кнопкой
+        self._job = None
+        self._ends_ms = None    # когда должна кончиться текущая фраза
+        self._phrases = 0
+        self._gap_ms = 0        # сколько всего молчали между фразами
 
     def _make(self):
         if self._factory is not None:
@@ -119,21 +135,63 @@ class Tts:
                 pass
         self._tts = self._make()
         self._active = False
+        self._queue = []
+        self._job = None
         return self._tts
 
-    def say(self, text, cache=None):
+    def _forget(self, job):
+        """Отдать память сыгранной фразы."""
+        forget = getattr(self._tts, "forget", None)
+        if job is not None and callable(forget):
+            try:
+                forget(job)
+            except Exception:
+                pass
+
+    def _started(self):
+        """Заметить начало фразы: так видно, успевает ли синтез."""
+        now = _now_ms()
+        if self._ends_ms is not None:
+            self._gap_ms += max(0, now - self._ends_ms)
+        duration = getattr(self._job, "duration", None)
+        self._ends_ms = (None if duration is None
+                         else now + int(duration * 1000))
+        self._phrases += 1
+
+    def _clear(self):
+        """Забыть фразы, которые уже не прозвучат."""
+        queue, self._queue = self._queue, []
+        for job in queue:
+            self._forget(job)
+        self._more = False
+        self._held = False
+        self._ends_ms = None
+        self._phrases = 0
+        self._gap_ms = 0
+
+    def say(self, text, cache=None, more=False):
+        """Озвучить; `more` - следом придут ещё фразы через `add()`."""
         self._require()
+        self._clear()
+
+        def play():
+            # Новый ответ заменяет предыдущий, а не ждёт его конца.
+            try:
+                if self._tts.playing():
+                    self._tts.stop()
+            except Exception:
+                pass
+            job, self._job = self._job, None
+            self._forget(job)
+            self._job = self._tts.say(text, wait=False, cache=cache)
+            self._active = True
+            self._started()
+
         last = None
         for attempt in range(1, self.attempts + 1):
             try:
-                # Новый ответ заменяет предыдущий, а не ждёт его конца.
-                try:
-                    if self._tts.playing():
-                        self._tts.stop()
-                except Exception:
-                    pass
-                self._tts.say(text, wait=False, cache=cache)
-                self._active = True
+                play()
+                self._more = bool(more)
                 return True
             except Exception as exc:
                 last = exc
@@ -150,17 +208,40 @@ class Tts:
         raise AgentError("TTS: {} (попыток {})".format(
             last, self.attempts))
 
+    def add(self, text):
+        """Подготовить следующую фразу; она прозвучит после текущей."""
+        self._require()
+        try:
+            self._queue.append(self._tts.prepare(text))
+        except Exception as exc:
+            # Движок не пересоздаём: он ещё играет предыдущую фразу.
+            raise AgentError("TTS: {}".format(exc))
+        return True
+
+    def finish(self):
+        """Фраз больше не будет."""
+        self._more = False
+
+    def queued(self):
+        """Сколько фраз готово и ждёт."""
+        return len(self._queue)
+
     def stop(self):
         self._require()
+        self._clear()
         try:
             self._tts.stop()
         except Exception as exc:
             raise AgentError("TTS: {}".format(exc))
         self._active = False
+        job, self._job = self._job, None
+        self._forget(job)
         return True
 
     def pause(self):
         self._require()
+        self._held = True
+        self._ends_ms = None
         try:
             self._tts.pause()
         except Exception as exc:
@@ -169,6 +250,7 @@ class Tts:
 
     def resume(self):
         self._require()
+        self._held = False
         try:
             self._tts.resume()
         except Exception as exc:
@@ -176,6 +258,16 @@ class Tts:
         return True
 
     def busy(self):
+        """Идёт ли ответ, включая промежутки между фразами."""
+        if self._active and (self._queue or self._more):
+            return True
+        return self._playing()
+
+    def sounding(self):
+        """Есть ли что слушать прямо сейчас, без новых фраз."""
+        return bool(self._queue) or self._playing()
+
+    def _playing(self):
         if not self._opened:
             return False
         try:
@@ -197,15 +289,31 @@ class Tts:
         return None
 
     def poll(self, now_ms):
-        if self._active and not self.busy():
-            self._active = False
-            message = self._take_error()
-            if message:
-                print("TTS playback error", message)
-                return [Event(ERROR, message="TTS: " + message,
-                              recover_ms=self.recover_ms)]
-            return [Event(TTS_FINISHED)]
-        return []
+        if not self._active or self._playing():
+            return []
+        message = self._take_error()
+        job, self._job = self._job, None
+        self._forget(job)
+        if not message and (self._queue or self._more):
+            if self._queue and not self._held:
+                self._job = self._queue.pop(0)
+                try:
+                    self._tts.play(self._job)
+                    self._started()
+                    return []
+                except Exception as exc:
+                    message = str(exc)
+            else:
+                return []
+        self._active = False
+        if self._phrases > 1:
+            print("REPLY phrases", self._phrases, "gap", self._gap_ms)
+        self._clear()
+        if message:
+            print("TTS playback error", message)
+            return [Event(ERROR, message="TTS: " + message,
+                          recover_ms=self.recover_ms)]
+        return [Event(TTS_FINISHED)]
 
     def close(self):
         if not self._opened:

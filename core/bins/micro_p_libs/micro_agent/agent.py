@@ -22,8 +22,9 @@ from micro_agent.core.events import Event
 from micro_agent.core.loop import Loop
 from micro_agent.core.state import (
     CMD_ERROR, RADIO_NOT_PLAYING_TEXT, STATE_ASR, STATE_BASE,
-    STATE_BT_MODE, STATE_MEDIA, STATE_SPEAK, StateMachine,
-    radio_excluded_text)
+    STATE_BT_MODE, STATE_MEDIA, STATE_SPEAK, STATE_THINK, STATE_WAKE,
+    UNHEARD_TEXT, StateMachine, radio_excluded_text)
+from micro_agent.reply import Reply
 from micro_radio.text import announce_name, speech_text
 
 # Без порога MicroPython собирает мусор, только заполнив всю кучу, и процесс
@@ -31,6 +32,12 @@ from micro_radio.text import announce_name, speech_text
 GC_THRESHOLD = 1024 * 1024
 ERROR_RECOVER_MS = 5000
 ERROR_TASK = "error-recovery"
+# Столько мс за шаг ждём текст от модели: пока идёт ожидание, кнопки не
+# работают.
+REPLY_WAIT_MS = 30
+# Сколько раз и с какой паузой повторять синтез очередной фразы.
+REPLY_ATTEMPTS = 3
+REPLY_RETRY_MS = 1000
 RADIO_PLAYING_TEXT = "Сейчас радио играет"
 RADIO_SILENT_TEXT = "Станция {} не отвечает"
 
@@ -191,6 +198,8 @@ class Agent:
         self._radio_failures = 0
         self._radio_wanted = None
         self._now_ms = 0
+        self._reply = None      # ответ, который ещё досказывает модель
+        self._turn = None       # замер текущего вопроса для журнала
         self._closed = False
 
     def _check(self):
@@ -587,6 +596,9 @@ class Agent:
         if was_dialog and not self.state.dialog_active:
             print("DIALOG end")
         self._dispatch(self.last_commands)
+        if self.state.state not in (
+                STATE_WAKE, STATE_ASR, STATE_THINK, STATE_SPEAK):
+            self._turn = None
         return self.last_commands
 
     def attach(self, ui=None, audio=None, speech=None, tts=None,
@@ -740,6 +752,7 @@ class Agent:
         # Затем переводим состояние в ASR и делаем захват с проверкой
         # отмены между окнами микрофона.
         self.post(Event(ev.ASR_STARTED))
+        self._turn = None
         try:
             options = {"prompt": self._prompt} if holding else {}
             text = speech.capture(cancel=self._poll_capture_cancel,
@@ -766,34 +779,126 @@ class Agent:
             if heard:
                 # Чужой разговор в журнал не пишем, только его длину.
                 print("ASR heard", len(heard))
+            silent = getattr(speech, "silent_ms", 0)
+            if silent:
+                self._turn = {"silent": silent, "quiet": speech.quiet_ms,
+                              "asr": speech.wait_ms, "llm": 0, "net": 0}
             self.post(Event(ev.UTTERANCE, text=text, heard=heard))
         else:
             print("ASR empty")
             self.post(Event(ev.UTTERANCE_EMPTY))
 
     def _think(self, assistant, data):
+        self._drop_reply()
+        started = _clock_ms()
         try:
             heard = data.get("heard")
             text = data.get("text", "")
-            answer = (assistant.ask(text, heard=heard) if heard
-                      else assistant.ask(text))
+            options = {"heard": heard} if heard else {}
+            if getattr(assistant, "streaming", False):
+                self._reply = Reply(assistant.stream(text, **options))
+                answer = self._reply.first()
+                if normalize_text(answer) == UNHEARD_TEXT:
+                    # Диалог кончится, только если это весь ответ.
+                    self._reply.wait()
+                if self._reply.empty:
+                    self._drop_reply()
+            else:
+                answer = assistant.ask(text, **options)
         except Exception as exc:
+            self._drop_reply()
             self.post(Event(ev.ERROR, message=str(exc),
                             recover_ms=ERROR_RECOVER_MS))
             return
-        self.post(Event(ev.ANSWER, text=answer or ""))
+        if self._turn is not None:
+            self._turn["llm"] = _clock_ms() - started
+            connect = getattr(assistant, "connect_ms", None)
+            if callable(connect):
+                self._turn["net"] = connect()
+        self.post(Event(ev.ANSWER, text=answer or "",
+                        more=self._reply is not None))
+
+    def _drop_reply(self):
+        """Остальной ответ не нужен: прервать модель."""
+        reply, self._reply = self._reply, None
+        if reply is not None:
+            try:
+                reply.close()
+            except Exception as exc:
+                print("REPLY close", type(exc).__name__, str(exc))
+
+    def _feed_reply(self):
+        """Передать синтезу следующую фразу ответа или дождаться её."""
+        reply = self._reply
+        if reply is None or self.state.state == STATE_THINK:
+            return
+        if self.state.state != STATE_SPEAK:
+            self._drop_reply()
+            return
+        tts = self.services["tts"]
+        if tts.queued():
+            # Модель может молчать секунды, например из-за инструмента, и
+            # готовая фраза не прозвучала бы вовремя.
+            return
+        try:
+            started = _clock_ms()
+            while (not reply.done and not reply.phrases
+                    and _clock_ms() - started < REPLY_WAIT_MS):
+                reply.pull()
+            if reply.phrases and not self._add_phrase(tts, reply, started):
+                return
+            if reply.empty:
+                tts.finish()
+                self._drop_reply()
+        except Exception as exc:
+            print("REPLY error", type(exc).__name__, str(exc))
+            self._drop_reply()
+            self.post(Event(ev.ERROR, message=str(exc),
+                            recover_ms=ERROR_RECOVER_MS))
+
+    def _add_phrase(self, tts, reply, now):
+        """Синтезировать фразу; сбой не обрывает то, что уже звучит."""
+        if reply.failures and now - reply.failed_ms < REPLY_RETRY_MS:
+            return False
+        try:
+            tts.add(reply.phrases[0])
+        except Exception as exc:
+            print("REPLY retry", str(exc))
+            reply.failures += 1
+            reply.failed_ms = _clock_ms()
+            if reply.failures >= REPLY_ATTEMPTS and not tts.sounding():
+                raise
+            return False
+        reply.failures = 0
+        reply.phrases.pop(0)
+        return True
+
+    def _log_turn(self, started):
+        """Из чего сложилась пауза от конца вопроса до начала ответа."""
+        turn, self._turn = self._turn, None
+        if turn is not None:
+            now = _clock_ms()
+            print("TURN quiet", turn["quiet"], "asr", turn["asr"],
+                  "llm", turn["llm"], "net", turn["net"],
+                  "tts", now - started, "total", now - turn["silent"])
 
     def _speak(self, tts, data):
         text = data.get("text", "")
+        options = {"more": True} if data.get("more") else {}
+        if not options:
+            self._drop_reply()
         if not text:
             self.post(Event(ev.TTS_FINISHED))
             return
         self._tts_paused = False
         try:
             print("SPEAK", len(text))
-            tts.say(text, cache=data.get("cache"))
+            started = _clock_ms()
+            tts.say(text, cache=data.get("cache"), **options)
+            self._log_turn(started)
         except Exception as exc:
             print("TTS error", type(exc).__name__, str(exc))
+            self._drop_reply()
             self.post(Event(ev.ERROR, message=str(exc),
                             recover_ms=ERROR_RECOVER_MS))
 
@@ -870,6 +975,7 @@ class Agent:
 
     def _tts_stop(self, tts):
         self._tts_paused = False
+        self._drop_reply()
         return tts.stop()
 
     def _bt_audio(self):
@@ -1114,6 +1220,7 @@ class Agent:
         self._poll_buttons()
         self._poll_keyword(now_ms)
         commands = self.handle(self.loop.poll(now_ms))
+        self._feed_reply()
         web = self.services.get("web")
         if web is not None:
             update = getattr(web, "update", None)
@@ -1163,6 +1270,7 @@ class Agent:
     def close(self):
         if self._closed:
             return True
+        self._drop_reply()
         for name in ("radio", "buttons", "web", "network", "tts",
                      "speech", "audio", "ui"):
             service = self.services.get(name)
@@ -1390,6 +1498,7 @@ def build_speech(settings, config=None):
         asr_min_speech=settings.get_float(
             "asr", "min_speech", 0.01, 10.0),
         asr_silence=settings.get_float("asr", "silence", 0.1, 10.0),
+        asr_quick=settings.get_float("asr", "quick", 0.0, 10.0),
         asr_fallback=settings.get("asr", "fallback"),
         asr_options=build_asr_options(settings),
         preroll=settings.get_float("asr", "preroll", 0.0, 10.0),
@@ -1501,6 +1610,7 @@ def main():
           "threshold", speech.asr_threshold_db,
           "min_speech", speech.asr_min_speech,
           "silence", speech.asr_silence,
+          "quick", speech.asr_quick,
           "preroll", speech.preroll,
           "fallback", speech.asr_fallback or "-")
     tts = Tts(
@@ -1535,8 +1645,12 @@ def main():
     assistant = EchoAssistant(delay=0)
     try:
         llm.open(**build_llm_options(settings))
-        assistant = LlmAssistant(llm)
+        assistant = LlmAssistant(
+            llm, streaming=(
+                settings.get_bool("llm", "stream", True)
+                and bool(llm.engine().capabilities().get("stream"))))
         print("LLM", llm.info()["model"],
+              "stream", assistant.streaming,
               "ttl", settings.get_int(
                   "llm", "session_ttl_seconds", 1, 86400), "с")
     except Exception as exc:

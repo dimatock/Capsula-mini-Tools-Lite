@@ -62,6 +62,7 @@ DEFAULTS = {
         "threshold_db": "-55.0",
         "min_speech": "0.13",
         "silence": "1.5",
+        "quick": "0.6",
     },
     "llm": {
         "engine": "openai",
@@ -72,6 +73,7 @@ DEFAULTS = {
         "max_tokens": "650",
         "temperature": "0.7",
         "thinking": "false",
+        "stream": "true",
         "timeout_ms": "20000",
     },
     "memory": {
@@ -189,11 +191,13 @@ FLOAT_KEYS = {
     ("asr", "threshold_db"): (-120.0, 0.0),
     ("asr", "min_speech"): (0.01, 10.0),
     ("asr", "silence"): (0.1, 10.0),
+    ("asr", "quick"): (0.0, 10.0),
     ("asr", "preroll"): (0.0, 10.0),
     ("tts", "speed"): (0.1, 3.0),
 }
 BOOL_KEYS = (
     ("llm", "thinking"),
+    ("llm", "stream"),
     ("weather", "enabled"),
     ("asr", "keep"),
     ("memory", "enabled"),

@@ -4,12 +4,13 @@
 слушает ключевую фразу, записывает вопрос, получает ответ, озвучивает
 его и управляет дисплеем, кольцом, музыкой и железом.
 
-Версия 0.1.66.
+Версия 0.1.67.
 
 ## Что умеет
 
 - **Отвечать на вопросы.** Ключевая фраза → запись вопроса →
-  распознавание речи → ответ LLM → озвучка.
+  распознавание речи → ответ LLM → озвучка. Первая фраза ответа звучит,
+  пока модель дописывает остальное.
 - **Вести диалог.** После ответа можно задать следующий вопрос без
   повторения ключевой фразы; диалог заканчивается по тишине или после
   ответа «Не расслышал».
@@ -234,8 +235,8 @@ LLM агент слушает следующий вопрос; выход - по
 |---|---|
 | `agent` | `tick_ms=10`, `max_utterance=25.0`, `mic_source=mics`, `dialog=true`, `age_limit=120` |
 | `ww` | `model=/home/microp/micro_ww/models/алиса.json`, `threshold=0.7`, `window=5`, `cooldown_ms=1000`, `music_mic=speex`, `music_threshold=0.9`, `music_window=8`, `confirm_model=` (пусто), `confirm_threshold=0.05`, `confirm_mode=both`, `confirm_floor=0.1` |
-| `asr` | `engine=yandexv1`, `fallback=` (пусто), `preroll=0`, `keep=true`, `threads=4`, `threshold_db=-55`, `min_speech=0.13`, `silence=1.5` |
-| `llm` | `engine=openai`, `system_file=/home/system.txt`, `session_ttl_seconds=600`, `max_turns=6`, `max_chars=4000`, `max_tokens=650`, `temperature=0.7`, `thinking=false` |
+| `asr` | `engine=yandexv1`, `fallback=` (пусто), `preroll=0`, `keep=true`, `threads=4`, `threshold_db=-55`, `min_speech=0.13`, `silence=1.5`, `quick=0.6` |
+| `llm` | `engine=openai`, `system_file=/home/system.txt`, `session_ttl_seconds=600`, `max_turns=6`, `max_chars=4000`, `max_tokens=650`, `temperature=0.7`, `thinking=false`, `stream=true` |
 | `tts` | `engine=piper`, `voice=ru_RU-ruslan-medium`, `host=192.168.88.63`, `port=5000`, `sample_rate=22050`, `cache=false` |
 | `ui` | `host=127.0.0.1`, `port=8766`, яркости 80/24, `global_brightness=100`, `auto_brightness=true` |
 | `keys` | `enabled=true`, `debounce_ms=40`, `hold_ms=600`, `click_ms=350`, `combo_hold_ms=750`, `volume_step=5` |
@@ -247,6 +248,36 @@ LLM агент слушает следующий вопрос; выход - по
 | `yawave` | `enabled=true` |
 
 Эффективная яркость UI: `base * global // 100`.
+
+### Быстрый ответ
+
+С `[llm] stream=true` ответ модели делится на фразы: первая уходит в
+синтез сразу, следующая готовится, пока она звучит.
+Если модель сначала вызывает инструмент, например погоду, первая фраза
+ждёт его ответа. `stream=false` - озвучить ответ целиком, как раньше.
+
+С движком `tinyasr` распознавание начинается через 0,3 с тишины, не
+дожидаясь конца записи. Если фраза звучит законченной, хватает `[asr]
+quick` секунд тишины. Если она обрывается на «какая погода в…» или «а
+ещё…», агент ждёт `[asr] silence`. Человек продолжил говорить - разбор
+начнётся заново, со всей записью. Списки слов - в `phrase.py`.
+`quick=0` - всегда ждать `silence`.
+
+Из чего сложилась пауза, видно в журнале, время в миллисекундах:
+
+```text
+TURN quiet 600 asr 0 llm 812 net 310 tts 240 total 1660
+REPLY phrases 4 gap 0
+```
+
+| Поле | Что значит |
+|---|---|
+| `quiet` | тишина после вопроса, пока запись ещё шла |
+| `asr` | сколько после этого ждали текст |
+| `llm` | от вопроса до первой фразы ответа; `net` - из них соединение |
+| `tts` | синтез первой фразы |
+| `total` | от конца речи до начала ответа |
+| `gap` | сколько всего молчали между фразами ответа |
 
 ### Команда сразу после имени
 
@@ -299,6 +330,7 @@ age_limit=10
 `log.py`, ограничения 128 КБ на файл и 2 МБ на каталог. Полезные
 строки: `WAKE 0.97` (среднее по окну), `WW stats` (что слышит модель,
 см. README `micro_ww`), `ASR:`, `SPEAK`, `COMMAND`, `DIALOG ask/end`,
+`TURN` и `REPLY` (см. «Быстрый ответ»),
 `VOLUME restore/save`, `RADIO failed <станция> <ошибка> <error_kind>`,
 `RECOVER`.
 
@@ -315,6 +347,8 @@ micro_agent/
   settings.py      чтение и запись /home/a_settings.ini
   intent.py        нормализация текста
   address.py       где в фразе имя и что сказано после него
+  phrase.py        закончена ли фраза и как делить ответ для озвучки
+  reply.py         ответ модели, который ещё дописывается
   radio_request.py просьба включить станцию: что искать в каталоге
   log.py           ротатор логов
   core/            события, цикл, машина состояний, роутер кнопок

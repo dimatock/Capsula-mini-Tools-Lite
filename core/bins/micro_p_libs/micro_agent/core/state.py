@@ -211,10 +211,13 @@ class StateMachine:
                 return []
             text = _get(event, "text", "")
             # Не слушать дальше фоновый разговор или телевизор.
-            self.dialog_next = normalize(text) != UNHEARD_TEXT
+            self.dialog_next = bool(_get(event, "more")) or (
+                normalize(text) != UNHEARD_TEXT)
             self.state = STATE_SPEAK
-            return [self._ui(STATE_SPEAK),
-                    command(CMD_SPEAK, text=text)]
+            data = {"text": text}
+            if _get(event, "more"):
+                data["more"] = True
+            return [self._ui(STATE_SPEAK), command(CMD_SPEAK, **data)]
         if kind == ev.TTS_FINISHED:
             if self.state != STATE_SPEAK:
                 return []
