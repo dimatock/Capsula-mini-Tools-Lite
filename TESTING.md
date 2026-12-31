@@ -85,7 +85,7 @@ COPYFILE_DISABLE=1 tar cf - --format=ustar --exclude='micro_ww/models' \
 ssh -p 2222 $SPK 'grep __version__ /home/microp/micro_agent/__init__.py /home/microp/micro_ww/__init__.py; cd /home/microp/logs; F=$(ls -t *-agent.log | head -n 1); grep -E "WW threshold|READY|ERROR" $F'
 ```
 
-Ожидается `micro_agent` 0.1.62, `micro_ww` 0.1.10, `READY` и
+Ожидается `micro_agent` 0.1.63, `micro_ww` 0.1.10, `READY` и
 `confirm_model -`: вторая модель ещё выключена.
 
 Снять нагрузку до включения, радио играет:

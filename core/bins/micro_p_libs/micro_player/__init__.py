@@ -8,7 +8,7 @@ from micro_player.config import PlayerConfig
 from micro_player.errors import PlayerError
 from micro_player.player import Player
 
-__version__ = "0.17.1"
+__version__ = "0.17.2"
 
 __all__ = [
     "PlayerError", "PlayerConfig", "Player", "__version__",

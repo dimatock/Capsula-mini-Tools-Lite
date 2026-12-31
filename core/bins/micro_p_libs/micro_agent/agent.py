@@ -5,6 +5,8 @@
 трогается.
 """
 
+import gc
+
 from micro_agent.commands import CommandContext, parse as parse_command
 from micro_agent.intent import (
     normalize as normalize_text, only_words, strip_name)
@@ -22,6 +24,9 @@ from micro_agent.core.state import (
     radio_excluded_text)
 from micro_radio.text import announce_name, speech_text
 
+# Без порога MicroPython собирает мусор, только заполнив всю кучу, и процесс
+# постоянно занимает в памяти весь heapsize.
+GC_THRESHOLD = 1024 * 1024
 ERROR_RECOVER_MS = 5000
 ERROR_TASK = "error-recovery"
 RADIO_PLAYING_TEXT = "Сейчас радио играет"
@@ -1362,6 +1367,9 @@ def apply_saved_volume(audio, settings):
 
 
 def main():
+    if hasattr(gc, "threshold"):  # в CPython его нет
+        gc.threshold(GC_THRESHOLD)
+
     from micro_agent.adapters.assistant import EchoAssistant, LlmAssistant
     from micro_agent.modules.audio import Audio
     from micro_agent.modules.net import Network
