@@ -263,22 +263,53 @@ class LossTest(unittest.TestCase):
     def test_any_model_is_enough(self):
         quiet = [0.0] * 12
         heard = [0.0] * 8 + [1.0] * 4
+        hint = [0.0] * 4 + [0.2] * 2 + [0.0] * 6
         for first, second, expected in (
-                (heard, quiet, True), (quiet, heard, True),
+                (heard, quiet, True), (hint, heard, True),
                 (heard, heard, True), (quiet, quiet, False),
                 # Вторая чуть-чуть не дошла до своего порога.
-                (quiet, [0.4] * 12, False)):
+                (hint, [0.4] * 12, False)):
             word, event = self.confirmed(first, second, confirm_mode="any")
             self.assertEqual(event is not None, expected, (first, second))
             self.assertEqual(word.take_rejects(), [])
         # После срабатывания второй модели слушать можно дальше.
-        word, event = self.confirmed(quiet, heard, confirm_mode="any")
+        word, event = self.confirmed(hint, heard, confirm_mode="any")
         self.assertEqual(event["average"], 0.0)
         self.assertGreaterEqual(event["confirm"], 0.5)
         word.tune(0.8, 1)
         self.assertEqual(word.config.confirm_mode, "any")
         word.reset()
         self.assertIsNone(word.feed(bytes(640)))
+
+    def test_second_model_alone_does_not_wake(self):
+        # Ночь: вторая модель даёт 1.00 на тишине, основная - ничего.
+        second = [0.0] * 4 + [1.0] * 6 + [0.0] * 40
+        silence = [0.01] * 50
+        word, event = self.confirmed(silence, second, confirm_mode="any")
+        self.assertIsNone(event)
+        rejects = word.take_rejects()
+        self.assertEqual(len(rejects), 1)
+        self.assertEqual(rejects[0]["confirm"], 1.0)
+        self.assertLess(rejects[0]["average"], 0.1)
+        # Основная узнала что-то, но больше секунды назад.
+        early = [0.5] * 2 + [0.0] * 50
+        late = [0.0] * 40 + [1.0] * 4 + [0.0] * 8
+        self.assertIsNone(
+            self.confirmed(early, late, confirm_mode="any")[1])
+        # 0 - прежнее поведение, при смене порога настройка остаётся.
+        word, event = self.confirmed(
+            silence, second, confirm_mode="any", confirm_floor=0)
+        self.assertIsNotNone(event)
+        word.tune(0.8, 1)
+        self.assertEqual(word.config.confirm_floor, 0.0)
+        for wrong in (-0.1, 1.5, "много", True, float("nan")):
+            with self.assertRaises(ww.WwError):
+                ww.WakeWord(engine="fake", confirm_floor=wrong)
+
+    def test_floor_does_not_change_both(self):
+        word, event = self.confirmed(
+            [0.0] * 4 + [1.0] * 4, [0.0] * 4 + [1.0] * 4, confirm_floor=1.0)
+        self.assertIsNotNone(event)
 
     def test_unknown_confirm_mode(self):
         with self.assertRaises(ww.WwError):
@@ -528,9 +559,11 @@ class SwitchTest(unittest.TestCase):
 
     def test_confirm_reaches_the_detector(self):
         speech = Speech(asr=object(), confirm_model="/m/два.json",
-                        confirm_threshold=0.1, confirm_mode="any")
+                        confirm_threshold=0.1, confirm_mode="any",
+                        confirm_floor=0.2)
         config = speech.open()._ww.config
         self.assertEqual(config.confirm_mode, "any")
+        self.assertEqual(config.confirm_floor, 0.2)
         self.assertEqual(config.confirm_model, "/m/два.json")
         self.assertEqual(config.confirm_threshold, 0.1)
         self.assertIsNone(
@@ -569,10 +602,12 @@ class SwitchTest(unittest.TestCase):
             self.assertEqual(speech.music_threshold, 0.9)
             self.assertEqual(speech.music_window, 8)
             self.assertIsNone(speech.confirm_model)
+            self.assertEqual(speech.confirm_floor, 0.1)
         speech = build_speech(Settings.from_text(
             "[ww]\nconfirm_model=/m/два.json\nconfirm_threshold=0.1\n"
-            "confirm_mode=Any\n"))
+            "confirm_mode=Any\nconfirm_floor=0.3\n"))
         self.assertEqual(speech.confirm_mode, "any")
+        self.assertEqual(speech.confirm_floor, 0.3)
         self.assertEqual(speech.confirm_model, "/m/два.json")
         self.assertEqual(speech.confirm_threshold, 0.1)
 

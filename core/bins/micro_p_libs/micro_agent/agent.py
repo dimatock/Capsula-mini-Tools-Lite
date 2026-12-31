@@ -1286,6 +1286,7 @@ def build_speech(settings, config=None):
         confirm_threshold=settings.get_float(
             "ww", "confirm_threshold", 0.01, 1.0),
         confirm_mode=settings.get("ww", "confirm_mode").strip().lower(),
+        confirm_floor=settings.get_float("ww", "confirm_floor", 0.0, 1.0),
         mic_source=config.mic_source,
         max_seconds=config.max_utterance,
         asr_engine=settings.get("asr", "engine") or "yandexv1",
@@ -1388,7 +1389,8 @@ def main():
           "music_window", speech.music_window,
           "confirm_model", speech.confirm_model or "-",
           "confirm_threshold", speech.confirm_threshold,
-          "confirm_mode", speech.confirm_mode)
+          "confirm_mode", speech.confirm_mode,
+          "confirm_floor", speech.confirm_floor)
     print("ASR", speech.asr_engine,
           "threshold", speech.asr_threshold_db,
           "min_speech", speech.asr_min_speech,

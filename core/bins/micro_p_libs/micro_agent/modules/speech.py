@@ -93,7 +93,7 @@ class Speech:
                  music_mic=MUSIC_MONO,
                  music_threshold=None, music_window=None,
                  confirm_model=None, confirm_threshold=None,
-                 confirm_mode=None,
+                 confirm_mode=None, confirm_floor=None,
                  preroll=0.0, names=(), asr_fallback=None,
                  asr_options=None,
                  ww_factory=None, asr_factory=None):
@@ -118,10 +118,12 @@ class Speech:
             threshold if music_threshold is None else music_threshold)
         self.music_window = window if music_window is None else music_window
         # Вторая модель: `both` - без её согласия фраза не засчитывается,
-        # `any` - хватает любой из двух.
+        # `any` - хватает любой из двух, но вторая будит, только если
+        # основная тоже дала хотя бы `confirm_floor`.
         self.confirm_model = str(confirm_model or "").strip() or None
         self.confirm_threshold = confirm_threshold
         self.confirm_mode = confirm_mode
+        self.confirm_floor = confirm_floor
         self._confirm_error = None
         self.preroll = _number(preroll, "preroll", 0.0, 10.0)
         self.names = list(names)
@@ -158,6 +160,7 @@ class Speech:
             options["confirm_model"] = self.confirm_model
             options["confirm_threshold"] = self.confirm_threshold
             options["confirm_mode"] = self.confirm_mode
+            options["confirm_floor"] = self.confirm_floor
         if self.preroll:
             options["preroll_ms"] = int(self.preroll * 1000)
         return WakeWord(**options)
@@ -259,7 +262,7 @@ class Speech:
               "read", stats["read_ms"])
 
     def _log_confirm(self):
-        """Что отбросила вторая модель и почему она не работает."""
+        """Слова, на которых модели разошлись, и сбой второй модели."""
         if self.confirm_model is None:
             return
         for item in self._ww.take_rejects():
@@ -474,6 +477,7 @@ class Speech:
             "confirm_model": self.confirm_model,
             "confirm_threshold": self.confirm_threshold,
             "confirm_mode": self.confirm_mode,
+            "confirm_floor": self.confirm_floor,
             "preroll": self.preroll,
             "asr_fallback": self.asr_fallback,
         }

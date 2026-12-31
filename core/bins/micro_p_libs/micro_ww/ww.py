@@ -5,7 +5,7 @@
 и запускает ASR.
 """
 
-from micro_ww.config import CONFIRM_ANY, CONFIRM_BOTH, Config
+from micro_ww.config import CONFIRM_ANY, Config
 from micro_ww.engines.registry import get_engine
 from micro_ww.errors import WwError
 from micro_ww.window import (
@@ -30,6 +30,9 @@ WORD_MS = 1000
 # Вторая модель подтверждает слово, если её среднее было не ниже порога хотя
 # бы раз за столько последних оценок (0,3 с): модели узнают слово не разом.
 CONFIRM_RECENT = 11
+# При `any` основная модель должна хоть немного узнать слово за столько
+# последних оценок (1 с): она срабатывает раньше второй.
+FLOOR_RECENT = 34
 # Сколько неподтверждённых слов хранить, если их никто не забирает.
 MAX_REJECTS = 10
 # Потери считаются по отрезкам такой длины, чтобы неровная подача звука
@@ -69,12 +72,13 @@ class WakeWord:
                  threshold=None, window=None, cooldown_ms=None,
                  engine_options=None, mic=None, confirm_model=None,
                  confirm_threshold=None, confirm_options=None,
-                 confirm_mode=None, preroll_ms=0):
+                 confirm_mode=None, confirm_floor=None, preroll_ms=0):
         self.config = Config(
             engine=engine, model=model, sample_rate=sample_rate,
             threshold=threshold, window=window, cooldown_ms=cooldown_ms,
             engine_options=engine_options, confirm_model=confirm_model,
-            confirm_threshold=confirm_threshold, confirm_mode=confirm_mode)
+            confirm_threshold=confirm_threshold, confirm_mode=confirm_mode,
+            confirm_floor=confirm_floor)
         self._mic = mic
         # Последние `preroll_ms` звука: команду можно говорить без паузы.
         self._preroll_bytes = (
@@ -87,6 +91,7 @@ class WakeWord:
         self._confirm_window = None
         self._confirm_recent = []
         self._confirm_error = None
+        self._hint_frame = None
         self._rejected = None
         self._rejects = []
         self._source = None
@@ -178,6 +183,7 @@ class WakeWord:
         self._engine.reset()
         self._window.reset()
         self._confirm_recent = []
+        self._hint_frame = None
         self._rejected = None
         if self._confirm_engine is not None:
             try:
@@ -205,15 +211,22 @@ class WakeWord:
             recent.pop(0)
         return max(recent)
 
-    def _note_rejected(self, result, confirm):
+    def _hinted(self, average):
+        """Узнала ли основная модель слово хоть немного за последнюю
+        секунду: в тишине вторая может ошибаться и на 1.00."""
+        if average >= self.config.confirm_floor:
+            self._hint_frame = self._frames
+        return (self._hint_frame is not None
+                and self._frames - self._hint_frame < FLOOR_RECENT)
+
+    def _note_rejected(self, reached, average, confirm):
         """Запомнить отказ: подряд идущие оценки выше порога - один."""
         rejected = self._rejected
-        if result["reached"]:
+        if reached:
             if rejected is None:
                 rejected = self._rejected = {
                     "average": 0.0, "confirm": 0.0, "level": None}
-            rejected["average"] = max(rejected["average"],
-                                      result["average"])
+            rejected["average"] = max(rejected["average"], average)
             rejected["confirm"] = max(rejected["confirm"], confirm)
             if self._recent:
                 rejected["level"] = max(self._recent)
@@ -266,29 +279,30 @@ class WakeWord:
         for index, value in enumerate(values):
             self._frames += 1
             now_ms = self._frames * self._step_ms
+            either = self.config.confirm_mode == CONFIRM_ANY
             confirm = None
-            alone = False
+            second = None
             if checks is not None:
                 check = checks[index] if index < len(checks) else 0.0
-                if self.config.confirm_mode == CONFIRM_ANY:
-                    second = self._confirm_window.push(check, now_ms=now_ms)
-                    confirm = second["average"] if second["full"] else 0.0
-                    alone = second["detected"]
-                else:
+                if not either:
                     confirm = self._confirm_best(check)
             result = self._window.push(
                 value, now_ms=now_ms,
                 allowed=(confirm is None
-                         or self.config.confirm_mode == CONFIRM_ANY
                          or confirm >= self.config.confirm_threshold))
+            average = result["average"] if result["full"] else 0.0
+            if checks is not None and either:
+                second = self._confirm_window.push(
+                    check, now_ms=now_ms, allowed=self._hinted(average))
+                confirm = second["average"] if second["full"] else 0.0
             if value > self._peak:
                 self._peak = value
             if result["full"] and result["average"] > self._best:
                 self._best = result["average"]
-            if not result["detected"] and not alone:
-                if (confirm is not None
-                        and self.config.confirm_mode == CONFIRM_BOTH):
-                    self._note_rejected(result, confirm)
+            if not result["detected"] and not (second and second["detected"]):
+                if confirm is not None:
+                    self._note_rejected(
+                        (second or result)["reached"], average, confirm)
                 continue
             self._rejected = None
             word = (self._manifest.wake_word
@@ -407,8 +421,8 @@ class WakeWord:
         return result
 
     def take_rejects(self):
-        """С прошлого вызова: слова, которые не подтвердила вторая
-        модель, - `average`, `confirm` и `level`."""
+        """С прошлого вызова: слова, которые узнала только одна модель, -
+        `average`, `confirm` и `level`."""
         result, self._rejects = self._rejects, []
         return result
 
@@ -422,7 +436,8 @@ class WakeWord:
             engine_options=config.engine_options,
             confirm_model=config.confirm_model,
             confirm_threshold=config.confirm_threshold,
-            confirm_mode=config.confirm_mode)
+            confirm_mode=config.confirm_mode,
+            confirm_floor=config.confirm_floor)
         if self._engine is not None:
             self._make_window()
 

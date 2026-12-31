@@ -11,6 +11,8 @@ DEFAULT_ENGINE = "fake"
 DEFAULT_SAMPLE_RATE = 16000
 DEFAULT_COOLDOWN_MS = 1000
 DEFAULT_CONFIRM_THRESHOLD = 0.05
+# При `any` вторая модель будит, только если и основная дала хотя бы столько.
+DEFAULT_CONFIRM_FLOOR = 0.1
 # Вторая модель: нужно согласие обеих или достаточно любой.
 CONFIRM_BOTH = "both"
 CONFIRM_ANY = "any"
@@ -60,6 +62,17 @@ def _threshold(value):
     return value
 
 
+def _floor(value):
+    if value is None:
+        return DEFAULT_CONFIRM_FLOOR
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise WwError("confirm_floor должен быть числом")
+    value = float(value)
+    if not 0.0 <= value <= 1.0:
+        raise WwError("confirm_floor должен быть в 0…1")
+    return value
+
+
 def _window(value):
     if value is None:
         return None
@@ -97,7 +110,8 @@ class Config:
     def __init__(self, engine=None, model=None, sample_rate=None,
                  threshold=None, window=None, cooldown_ms=None,
                  engine_options=None, confirm_model=None,
-                 confirm_threshold=None, confirm_mode=None):
+                 confirm_threshold=None, confirm_mode=None,
+                 confirm_floor=None):
         self.engine = _engine(engine)
         self.model = None if model is None else _text(model, "model")
         self.sample_rate = _sample_rate(sample_rate)
@@ -115,6 +129,7 @@ class Config:
         if confirm_mode not in (CONFIRM_BOTH, CONFIRM_ANY):
             raise WwError("confirm_mode должен быть both или any")
         self.confirm_mode = confirm_mode
+        self.confirm_floor = _floor(confirm_floor)
 
     def as_dict(self):
         """Словарь для отладки."""
@@ -129,4 +144,5 @@ class Config:
             "confirm_model": self.confirm_model,
             "confirm_threshold": self.confirm_threshold,
             "confirm_mode": self.confirm_mode,
+            "confirm_floor": self.confirm_floor,
         }
