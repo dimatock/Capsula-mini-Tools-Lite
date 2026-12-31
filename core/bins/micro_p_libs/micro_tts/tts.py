@@ -869,6 +869,18 @@ class TTS:
             self._pending = None
         return stopped
 
+    def forget(self, job):
+        """Освободить звук задачи, которую больше не будут играть."""
+        self._check()
+        if job is self._active_job or job is self._pending:
+            return False
+        self._jobs.pop(job.id, None)
+        self._remove_job_file(job)
+        job.pcm = None
+        if job is self._last_prepared:
+            self._last_prepared = None
+        return True
+
     def status(self, job=None):
         """Снимок состояния задачи."""
         self._check()
