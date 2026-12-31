@@ -193,6 +193,165 @@ class EarlyTest(unittest.TestCase):
         self.assertAlmostEqual(self.asr.quiet_seconds, 1.5, delta=0.05)
 
 
+class Kept(Background):
+    """Движок в памяти: ответы - слова со временем."""
+
+    def __init__(self, *answers, **options):
+        Background.__init__(self, *answers, **options)
+
+    def capabilities(self):
+        return {"words": True, "background": True, "keep": True}
+
+    def poll(self):
+        words = Background.poll(self)
+        if words is None:
+            return None
+        self.words = words
+        return " ".join(word[2] for word in words)
+
+
+class LeadTest(unittest.TestCase):
+    """Звук до имени разбирается отдельно, пока человек говорит."""
+
+    listen = EarlyTest.listen
+    # Тише всего за 1,1 с до ключевой фразы.
+    lead = sound(3890) + sound(20, 0) + sound(1090)
+
+    def test_words_are_joined(self):
+        engine = Kept([(1.0, 1.4, "Ну"), (1.5, 2.0, "ладно.")],
+                      [(0.6, 1.0, "Морти,"), (1.2, 1.6, "стоп.")])
+        text = self.listen(engine, sound(500), lead=self.lead)
+        self.assertEqual(text, "Ну ладно. Морти, стоп.")
+        first, second = engine.got
+        self.assertAlmostEqual(len(first) / SECOND, 3.9, delta=0.03)
+        self.assertEqual((first + second)[:len(self.lead)], self.lead)
+        self.assertEqual(self.asr.lead_seconds, 5.0)
+        words = self.asr.words()
+        self.assertEqual([word[2] for word in words],
+                         ["Ну", "ладно.", "Морти,", "стоп."])
+        self.assertAlmostEqual(words[2][0], len(first) / SECOND + 0.6)
+
+    def test_first_part_is_still_decoded_after_the_question(self):
+        # 100 опросов по 20 мс, а вопрос с паузой короче.
+        engine = Kept([(1.0, 1.4, "Ну")], [(0.6, 1.0, "Морти,"),
+                                           (1.2, 1.6, "стоп.")], steps=100)
+        self.assertEqual(self.listen(engine, sound(300), lead=self.lead),
+                         "Ну Морти, стоп.")
+        self.assertEqual(len(engine.got), 2)
+        self.assertAlmostEqual(self.asr.quiet_seconds, 1.5, delta=0.05)
+
+    def test_question_goes_on(self):
+        engine = Kept([], [(1.2, 1.6, "погода")],
+                      [(1.2, 1.6, "погода"), (2.0, 2.4, "завтра")])
+        text = self.listen(engine, sound(500), sound(450, 0), sound(500),
+                           lead=self.lead)
+        self.assertEqual(text, "погода завтра")
+
+    def test_long_question_fits_the_engine(self):
+        engine = Kept(*[[(1.0, 1.4, "раз")]] * 30, steps=2)
+        engine.max_seconds = lambda: 4.0
+        self.listen(engine, *[sound(400), sound(400, 0)] * 10,
+                    lead=self.lead)
+        for pcm in engine.got:
+            self.assertLessEqual(len(pcm), 4.01 * SECOND)
+
+    def test_whole_recording_fits_the_engine(self):
+        engine = Kept([], [(1.0, 1.4, "раз")])
+        engine.max_seconds = lambda: 15.0
+        self.assertEqual(self.listen(
+            engine, sound(20000), max_seconds=25.0,
+            lead=sound(4130) + sound(20, 0) + sound(850)), "раз")
+        self.assertLessEqual(len(engine.got[-1]), 15.05 * SECOND)
+
+    def test_crash_on_the_first_part(self):
+        engine = Kept([])
+        engine.fail = AsrError("упал")
+        spare = FakeEngine("two", "стоп")
+        self.assertEqual(self.listen(engine, sound(500), spare=spare,
+                                     lead=self.lead), "стоп")
+        self.assertEqual(self.asr.fallback_error, "упал")
+
+    def test_no_cut(self):
+        # Мало звука до имени или модель пришлось бы загружать дважды.
+        engine = Kept([(1.2, 1.6, "стоп")])
+        self.listen(engine, sound(500), lead=sound(1500))
+        self.assertEqual(len(engine.got), 1)
+        engine = Background("стоп")
+        self.listen(engine, sound(500), lead=self.lead)
+        self.assertEqual(len(engine.got), 1)
+        self.assertGreater(len(engine.got[0]), 5 * SECOND)
+
+
+class NoiseTest(unittest.TestCase):
+    """Щелчок или стук до вопроса - ещё не вопрос."""
+
+    listen = EarlyTest.listen
+
+    def test_question_after_a_noise(self):
+        for steps in (2, 90):       # 90 опросов - уже после `silence`
+            engine = Background("", "какая погода?", steps=steps)
+            text = self.listen(engine, sound(200), sound(2500, 0),
+                               sound(500), start_timeout=5.0)
+            self.assertEqual(text, "какая погода?")
+            self.assertGreater(len(engine.got[1]), 3 * SECOND)
+
+    def test_noise_does_not_prolong_the_wait(self):
+        engine = Background(*[""] * 20, steps=2)
+        mic = Mic(*[sound(200), sound(800, 0)] * 10)
+        reads = []
+        read = mic.read
+        mic.read = lambda size=None: reads.append(1) or read(size)
+        self.asr = ASR(engine=engine, mic=mic)
+        self.assertEqual(self.asr.listen(
+            until_silence=1.5, min_speech=0.1, quick=0.6,
+            finished=is_finished, start_timeout=3.0, max_seconds=8.0), "")
+        self.assertFalse(self.asr.status()["speech"])
+        # Не больше `start_timeout` и одной паузы, а не все 8 с.
+        self.assertLess(len(reads), 250)
+
+    def test_late_noise_leaves_time_for_the_question(self):
+        engine = Background("", "какая погода?")
+        self.assertEqual(self.listen(
+            engine, sound(4300, 0), sound(300), sound(800, 0), sound(800),
+            start_timeout=5.0), "какая погода?")
+        # Программа без `keep` снова грузит модель, пока человек говорит.
+        self.assertEqual(engine.calls, ["prepare", "prepare"])
+
+    def test_loud_noise_over_music(self):
+        # Фон громче постоянного порога после стука остаётся тишиной.
+        engine = Background("", steps=2)
+        mic = Mic(sound(200, 100), sound(200, 12000), sound(60000, 100))
+        size = len(mic.data)
+        self.asr = ASR(engine=engine, mic=mic)
+        options = {"until_silence": 1.5, "min_speech": 0.1, "quick": 0.6,
+                   "finished": is_finished, "start_timeout": 5.0,
+                   "max_seconds": 14.0, "drop_db": 25.0,
+                   "threshold_db": -55.0}
+        self.assertEqual(self.asr.listen(**options), "")
+        self.assertLess(size - len(mic.data), 260)
+        # А речь на 20 дБ тише стука слышна.
+        engine = Background("", "стоп", steps=2)
+        self.asr = ASR(engine=engine, mic=Mic(
+            sound(200, 100), sound(200, 12000), sound(1000, 100),
+            sound(500, 600), sound(3000, 100)))
+        self.assertEqual(self.asr.listen(**options), "стоп")
+
+    def test_noise_after_the_signal(self):
+        engine = Background("", "стоп", steps=2)
+        engine.words = None
+        mic = Mic(sound(1000, 0), sound(200), sound(1800, 0), sound(500))
+        register_engine("test_noise", lambda: engine, replace=True)
+        speech = Speech(ww=test_preroll.Word(mic, sound(1150, 0)),
+                        asr_engine="test_noise", preroll=5.0,
+                        asr_silence=1.5, asr_quick=0.6, names=["морти"])
+        speech.open()
+        prompts = []
+        silent(speech.wait_keyword, timeout=0)
+        text, _ = silent(speech.capture, prompt=lambda: prompts.append(1))
+        self.assertEqual(text, "стоп")
+        self.assertEqual(prompts, [1])
+
+
 class BackgroundProgramTest(unittest.TestCase):
     engine = test_preroll.ProgramTest.engine
     left = test_preroll.ProgramTest.left
@@ -291,7 +450,7 @@ class SplitterTest(unittest.TestCase):
         self.assertEqual(" ".join(first), text)
         self.assertEqual(first[0], "Сегодня в Москве тепло.")
         for phrase in first[1:-1]:
-            self.assertGreaterEqual(len(phrase), 60)
+            self.assertGreaterEqual(len(phrase), 30)
             self.assertFalse(phrase.endswith(("А.", "С.", "г.")), phrase)
 
     def test_short_answer(self):
@@ -305,6 +464,33 @@ class SplitterTest(unittest.TestCase):
         self.assertGreater(len(phrases), 2)
         for phrase in phrases:
             self.assertLessEqual(len(phrase), 160)
+
+    def test_answer_starts_with_a_short_phrase(self):
+        text = ("В Москве сейчас плюс пять градусов, дует слабый ветер, а "
+                "к вечеру обещают дождь со снегом и гололёд на дорогах, "
+                "так что оденьтесь теплее и выходите заранее. Удачи!")
+        first = self.split(text, 1)
+        for size in (2, 3, 7, 50, 1000):
+            self.assertEqual(self.split(text, size), first)
+        self.assertEqual(" ".join(first), text)
+        self.assertEqual(first[0], "В Москве сейчас плюс пять градусов, "
+                                   "дует слабый ветер,")
+        # Запятой в начале нет: режем по первой дальше.
+        words = "слово " * 15
+        self.assertEqual(self.split(words + "конец, а потом ещё")[0],
+                         words + "конец,")
+        # Конец разрезанного предложения не ждёт следующего.
+        splitter = Splitter()
+        self.assertEqual(splitter.feed(
+            "Сейчас проверю прогноз погоды в Москве на завтра, подождите "
+            "немного. "), ["Сейчас проверю прогноз погоды в Москве на "
+                           "завтра,", "подождите немного."])
+        self.assertEqual(self.split(
+            "Завтра в Москве облачная погода, около 10 - 12 градусов тепла, "
+            "без осадков.")[0], "Завтра в Москве облачная погода,")
+        # Дефис внутри слова и число - не место для разреза.
+        text = "Это по-русски 10:30 и 5,5 " + "слово " * 20 + "всё."
+        self.assertEqual(self.split(text), [text])
 
     def test_nothing_to_say(self):
         # На одних знаках синтез возвращает ошибку.
@@ -792,6 +978,14 @@ class ReplyTest(unittest.TestCase):
         reply = Reply(Pieces())
         self.assertEqual(reply.first(), "")
         self.assertTrue(reply.empty)
+        self.assertIsNone(reply.began_ms)
+
+    def test_time_of_the_first_words(self):
+        reply = Reply(Pieces("", "Да", ", конечно. ", "Всё."))
+        reply.pull()
+        self.assertIsNone(reply.began_ms)
+        reply.first()
+        self.assertIsNotNone(reply.began_ms)
 
 
 LONG = ("Сегодня в Москве тепло. ",
@@ -859,7 +1053,7 @@ class AnswerTest(unittest.TestCase):
         self.assertEqual(agent.state.state, STATE_SPEAK)
         self.assertEqual(self.speaker.player.played, [len(LONG[0]) - 1])
         self.assertIn("TURN quiet 600 asr 5 llm", log)
-        self.assertIn("net 40", log)
+        self.assertIn("net 40 first ", log)
         self.steps(agent, 10)
         for _ in range(10):
             self.speaker.end()

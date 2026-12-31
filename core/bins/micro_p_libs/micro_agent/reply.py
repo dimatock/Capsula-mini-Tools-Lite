@@ -1,6 +1,13 @@
 """Ответ модели, который озвучивается по мере готовности."""
 
+import time
+
 from micro_agent.phrase import Splitter
+
+
+def _now_ms():
+    ticks = getattr(time, "ticks_ms", None)
+    return int(ticks()) if ticks else int(time.monotonic() * 1000)
 
 
 class Reply:
@@ -11,6 +18,8 @@ class Reply:
         self._splitter = Splitter()
         self.phrases = []
         self.done = False
+        # Когда пришли первые слова: до этого модель думала.
+        self.began_ms = None
         # Сбои синтеза первой фразы из `phrases` подряд.
         self.failures = 0
         self.failed_ms = 0
@@ -25,6 +34,8 @@ class Reply:
             self.done = True
             self.phrases.extend(self._splitter.finish())
             return
+        if self.began_ms is None and piece.strip():
+            self.began_ms = _now_ms()
         self.phrases.extend(self._splitter.feed(piece))
 
     def first(self):

@@ -1,6 +1,7 @@
 import contextlib
 import io
 import os
+import re
 import stat
 import subprocess
 import sys
@@ -123,6 +124,17 @@ class SplitTest(unittest.TestCase):
     def test_lone_dash_is_not_a_word(self):
         self.check("Морти@1.4 —@1.9 стоп.@2.0", 2.1, "", "стоп.")
         self.check("Морти@1.4 —@1.9", 2.1, "", "")
+
+    def test_strip_takes_only_ascii(self):
+        # MicroPython отрезает байты: слово на «р» после `strip("—")`
+        # становится битой строкой, и вопрос пропадает.
+        for path in (ROOT / "bins" / "micro_p_libs").rglob("*.py"):
+            for line in path.read_text(encoding="utf-8").splitlines():
+                if line.strip().startswith("#"):
+                    continue
+                for found in re.findall(r"strip\(([^)]*)", line):
+                    self.assertTrue(found.isascii(),
+                                    "{}: {}".format(path, line))
 
     def test_name_of_two_words(self):
         for text, before in (("Окей,@1.0 Валера,@1.4 погода?@2.0", ""),
@@ -468,7 +480,8 @@ class SpeechTest(unittest.TestCase):
         self.assertNotIn("Таиланд", log)
         self.assertTrue(self.mic.closed)
         self.assertFalse(speech.holding())
-        self.assertEqual(speech._ww.started, 1)
+        # Микрофон фразы до ответа не открываем: это 0,3 с.
+        self.assertEqual(speech._ww.started, 0)
         self.assertEqual(len(self.engine.got), 1)
 
     def test_name_that_was_not_recognized(self):

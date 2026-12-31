@@ -58,6 +58,11 @@ def _glued(word, names):
     return ""
 
 
+def _has_letters(word):
+    # `strip("—")` в MicroPython режет по байтам и портит буквы.
+    return bool(normalize(word).replace("—", "").replace("–", "").strip())
+
+
 def split_words(words, wake, names):
     """Слова `(начало, конец, текст)` → `(до имени, после имени)`.
 
@@ -67,7 +72,7 @@ def split_words(words, wake, names):
     """
     phrases = [name.split() for name in names if name and name.split()]
     names = [phrase[-1] for phrase in phrases]
-    words = [item for item in words if normalize(item[2]).strip("—– ")]
+    words = [item for item in words if _has_letters(item[2])]
     place = wake - NAME_BEFORE
     chosen = None
     best = None

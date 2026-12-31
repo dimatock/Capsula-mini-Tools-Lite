@@ -41,8 +41,13 @@ SHORTS = ("т", "е", "д", "п", "г", "к", "н", "э", "ул", "руб", "т�
 # так речь ровнее, а синтез успевает.
 FIRST_CHARS = 12
 NEXT_CHARS = 60
-# Предложение длиннее режем по запятой.
+# Предложение длиннее режем по запятой. Начало ответа - раньше: синтез
+# тратит около 15 мс на букву, и всё это время колонка молчит.
+FIRST_LONG = 60
 LONG_CHARS = 160
+# Пока звучит фраза, синтез успевает подготовить во столько раз длиннее.
+AHEAD = 3
+SOFT_ENDS = ",;:—-"
 
 
 def is_finished(text, names=()):
@@ -68,7 +73,9 @@ def is_finished(text, names=()):
 def _is_short(text):
     """Кончается ли `text` сокращением, инициалом или номером пункта."""
     word = text.split()[-1] if text.split() else ""
-    word = word.lstrip("«(\"'")
+    # `lstrip("«")` в MicroPython режет по байтам, а не по буквам.
+    while word and word[0] in "«(\"'":
+        word = word[1:]
     if word in SHORTS or (word.isdigit() and word == text.strip()):
         return True
     return len(word) == 1 and 0x410 <= ord(word) <= 0x42F
@@ -91,7 +98,10 @@ class Splitter:
     def __init__(self):
         self._text = ""
         self._scan = 0
+        self._soft = None       # последнее место, где можно разрезать
         self._least = FIRST_CHARS
+        self._long = FIRST_LONG
+        self._rest = False      # предложение начато прошлой фразой
 
     def feed(self, piece):
         """Добавить кусок; вернуть готовые фразы."""
@@ -104,9 +114,13 @@ class Splitter:
             phrase = " ".join(self._text[:cut].split())
             self._text = self._text[cut:]
             self._scan = 0
+            self._soft = None
             if _has_words(phrase):
                 ready.append(phrase)
-                self._least = NEXT_CHARS
+                self._long = max(FIRST_LONG, min(
+                    LONG_CHARS, AHEAD * len(phrase)))
+                self._least = min(NEXT_CHARS, self._long // 2)
+                self._rest = phrase[-1] in SOFT_ENDS
 
     def finish(self):
         """Ответ закончился: остаток - последняя фраза."""
@@ -115,28 +129,46 @@ class Splitter:
         return [rest] if _has_words(rest) else []
 
     def _cut(self):
+        """Где кончается готовая фраза; `None` - ещё неизвестно."""
         text = self._text
         index = self._scan
-        while index + 1 < len(text):
+        cut = None
+        while cut is None and index + 1 < len(text):
             char = text[index]
             index += 1
-            if char not in ENDS:
-                continue
-            end = index
-            while end < len(text) and text[end] in CLOSERS:
-                end += 1
-            if end >= len(text):
-                index -= 1      # что дальше, ещё неизвестно
-                break
-            if text[end] != " " or (
-                    char == "." and _is_short(text[:index - 1])):
-                continue
-            if len(text[:end].strip()) >= self._least:
-                return end
+            if char in SOFT_ENDS:
+                if self._is_soft(index):
+                    if index <= self._long:
+                        self._soft = index
+                    else:
+                        cut = self._soft or index
+            elif char in ENDS:
+                end = index
+                while end < len(text) and text[end] in CLOSERS:
+                    end += 1
+                if end >= len(text):
+                    index -= 1      # что дальше, ещё неизвестно
+                    break
+                # Конец начатого предложения не держим, даже короткий:
+                # модель может надолго замолчать.
+                if (text[end] == " " and (
+                        self._rest or self._is_enough(end)) and not (
+                        char == "." and _is_short(text[:index - 1]))):
+                    cut = end if end <= self._long else self._soft or end
+            if cut is None and index > self._long:
+                cut = self._soft
         self._scan = index
-        if len(text) > LONG_CHARS:
-            cut = max(text.rfind(mark, 0, LONG_CHARS) for mark in (
-                ", ", "; ", ": ", " - ", " — "))
-            if cut >= self._least:
-                return cut + 1
-        return None
+        return cut
+
+    def _is_enough(self, end):
+        return len(self._text[:end].strip()) >= self._least
+
+    def _is_soft(self, end):
+        """Знак перед `end` делит предложение, а не слово или число."""
+        text = self._text
+        if text[end] != " " or not self._is_enough(end):
+            return False
+        if text[end - 1] not in "—-":
+            return True
+        # «10 - 12 градусов» не режем.
+        return text[end - 2] == " " and not text[end - 3].isdigit()

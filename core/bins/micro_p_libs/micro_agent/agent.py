@@ -782,7 +782,8 @@ class Agent:
             silent = getattr(speech, "silent_ms", 0)
             if silent:
                 self._turn = {"silent": silent, "quiet": speech.quiet_ms,
-                              "asr": speech.wait_ms, "llm": 0, "net": 0}
+                              "asr": speech.wait_ms, "llm": 0, "net": 0,
+                              "first": 0}
             self.post(Event(ev.UTTERANCE, text=text, heard=heard))
         else:
             print("ASR empty")
@@ -791,6 +792,7 @@ class Agent:
     def _think(self, assistant, data):
         self._drop_reply()
         started = _clock_ms()
+        began = None
         try:
             heard = data.get("heard")
             text = data.get("text", "")
@@ -798,6 +800,7 @@ class Agent:
             if getattr(assistant, "streaming", False):
                 self._reply = Reply(assistant.stream(text, **options))
                 answer = self._reply.first()
+                began = self._reply.began_ms
                 if normalize_text(answer) == UNHEARD_TEXT:
                     # Диалог кончится, только если это весь ответ.
                     self._reply.wait()
@@ -812,6 +815,8 @@ class Agent:
             return
         if self._turn is not None:
             self._turn["llm"] = _clock_ms() - started
+            if began is not None:
+                self._turn["first"] = began - started
             connect = getattr(assistant, "connect_ms", None)
             if callable(connect):
                 self._turn["net"] = connect()
@@ -880,6 +885,7 @@ class Agent:
             now = _clock_ms()
             print("TURN quiet", turn["quiet"], "asr", turn["asr"],
                   "llm", turn["llm"], "net", turn["net"],
+                  "first", turn["first"],
                   "tts", now - started, "total", now - turn["silent"])
 
     def _speak(self, tts, data):

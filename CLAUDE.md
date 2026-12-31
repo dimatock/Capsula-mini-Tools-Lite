@@ -98,7 +98,7 @@ Three supervised processes, started by `core/bins/S97micro_player.sh`, `S98micro
 - A new UI mode goes into `MODES` in both `micro_ui/ring.py` and `micro_agent/modules/ui_client.py`, and into `micro_ui/core.py` as persistent or transient. A transient mode also needs `MODE_LEASE_MS` and a face in `MODE_FACES`, otherwise it fails or freezes; no test covers this.
 - Russian error texts in `micro_player` are parsed by `micro_agent/modules/radio.py`; do not reword them.
 
-**Keep it running on both interpreters.** Host tests import this code under CPython, so import `micro_hal` and `ffi` lazily and keep dependencies injectable. Host tests do not catch MicroPython differences: `str.lower()` ignores Cyrillic (use `intent.normalize`), `del` on a bytearray slice fails, `os.getpid` and `os.environ` are missing, UDP bind needs an address from `getaddrinfo`. The `.so` files are prebuilt; their C sources are not in this repo.
+**Keep it running on both interpreters.** Host tests import this code under CPython, so import `micro_hal` and `ffi` lazily and keep dependencies injectable. Host tests do not catch MicroPython differences: `str.lower()` ignores Cyrillic (use `intent.normalize`), `strip("—")` with non-ASCII characters cuts single bytes and corrupts Cyrillic words, `del` on a bytearray slice fails, `os.getpid` and `os.environ` are missing, UDP bind needs an address from `getaddrinfo`. The `.so` files are prebuilt; their C sources are not in this repo.
 
 **When changing a package:**
 

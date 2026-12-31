@@ -2,7 +2,8 @@
 
 Микрофон один на процесс, поэтому владение переключается явно:
 `ww` слушает → на фразе останавливается → `asr` пишет вопрос →
-`ww` снова слушает. Библиотеки импортируются лениво.
+следующий `wait_keyword()` снова запускает `ww`. Библиотеки импортируются
+лениво.
 """
 
 import time
@@ -332,11 +333,8 @@ class Speech:
         return split_words(words, self._asr.lead_seconds, self.names)
 
     def _finished(self, text):
-        return is_finished(text, self.names)
-
-    def _finished_after_name(self, text):
-        """То же, если запись началась с имени: его могли исказить."""
-        return self._finished(self._split(text)[1])
+        """Закончена ли фраза; `None` - слов нет, это был шум."""
+        return is_finished(text, self.names) if text else None
 
     def _log_asr(self):
         error = getattr(self._asr, "fallback_error", None)
@@ -358,7 +356,10 @@ class Speech:
         self.wait_ms = _now_ms() - ended
 
     def capture(self, max_seconds=None, cancel=None, prompt=None):
-        """Записать и распознать вопрос; после - снова слушать фразу.
+        """Записать и распознать вопрос.
+
+        Ключевую фразу после этого слушает следующий `wait_keyword()`:
+        открывать её микрофон до ответа - терять 0,3 с.
 
         `prompt()` - сигнал «говорите»: он нужен, только если после имени
         замолчали, иначе заглушил бы команду.
@@ -395,8 +396,16 @@ class Speech:
                 if self._held_music:
                     extra["drop_db"] = MUSIC_DROP_DB
                 extra.update(options)
+
+                def finished(text):
+                    # Имя могли исказить, поэтому ищем его по времени.
+                    text = self._split(text)[1]
+                    if not text and not prompted:
+                        return False    # после имени ещё подадим сигнал
+                    return self._finished(text)
+
                 if self.asr_quick:
-                    extra["finished"] = self._finished_after_name
+                    extra["finished"] = finished
                 text = self._asr.listen(**extra)
                 self._log_asr()
                 if text:
@@ -431,10 +440,6 @@ class Speech:
             raise AgentError("распознавание: {}".format(exc))
         finally:
             self._drop_held()
-            try:
-                self._ww.start()
-            except Exception:
-                pass
 
     def stop(self):
         """Остановить ожидание/захват, не закрывая модули."""
