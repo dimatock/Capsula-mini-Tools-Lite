@@ -1,8 +1,14 @@
 """Точка входа micro_ui: дисплей, кольцо и UDP-команды."""
 
+import gc
+
 from micro_ui.core import UiCore
 from micro_ui.server import DEFAULT_HOST, DEFAULT_PORT, UiServer
 from micro_ui.spectrum import Spectrum
+
+# Без порога MicroPython собирает мусор, только заполнив всю кучу, и процесс
+# постоянно занимает в памяти весь heapsize.
+GC_THRESHOLD = 512 * 1024
 
 
 def _clock_ms():
@@ -20,6 +26,8 @@ def _clock_ms():
 
 
 def main():
+    if hasattr(gc, "threshold"):  # в CPython его нет
+        gc.threshold(GC_THRESHOLD)
     spectrum = Spectrum(log=print)
     core = UiCore(spectrum=spectrum)
     server = UiServer(core, host=DEFAULT_HOST, port=DEFAULT_PORT,

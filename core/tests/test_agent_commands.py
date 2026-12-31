@@ -9,6 +9,9 @@ from micro_agent.agent import Agent, wake_names
 from micro_agent.commands import CommandContext, parse
 from micro_agent.core import events as ev
 from micro_agent.core.events import Event
+from micro_agent.core.state import (
+    CMD_RADIO_RESUME, CMD_THINK, STATE_ASR, STATE_BASE, STATE_BT_MODE,
+    STATE_MEDIA)
 from micro_agent.intent import normalize, strip_name
 from micro_ww.names import model_name, model_phrase
 
@@ -100,6 +103,72 @@ class NameTest(unittest.TestCase):
         event, _audio, _radio = self.run_text("Морти, почему небо голубое?")
         self.assertIsNone(event)
 
+
+
+class StopTest(unittest.TestCase):
+    """«Стоп» выключает всё, что звучит, в любом состоянии."""
+
+    class Radio:
+        def __init__(self, error=None):
+            self.stops = 0
+            self.error = error
+
+        def stop(self):
+            self.stops += 1
+            if self.error:
+                raise self.error
+
+    class Audio:
+        def __init__(self, playing=False):
+            self.playing = playing
+            self.disabled = 0
+
+        def bt_audio(self):
+            return self.playing
+
+        def bt_disable(self):
+            self.disabled += 1
+
+    def say(self, text, mode=STATE_MEDIA, playing=False, error=None):
+        agent = Agent(names=("Морти",))
+        radio, audio = self.Radio(error), self.Audio(playing)
+        agent.services.update(radio=radio, audio=audio)
+        agent.state.state = STATE_ASR
+        agent.state.return_mode = mode
+        agent.state.dialog_active = True
+        commands = agent.handle(Event(ev.UTTERANCE, text=text))
+        return agent, radio, audio, [item["name"] for item in commands]
+
+    def test_stops_radio(self):
+        for text in ("Стоп.", "Морти, стоп!", "stop", "стоп стоп",
+                     "стоп радио", "выключи радио", "Выключи", "выключи всё",
+                     "останови музыку", "выключи плеер, пожалуйста"):
+            agent, radio, audio, names = self.say(text)
+            self.assertEqual(radio.stops, 1, text)
+            self.assertEqual(audio.disabled, 0, text)
+            self.assertEqual(agent.state.state, STATE_BASE, text)
+            self.assertFalse(agent.state.dialog_active, text)
+            self.assertNotIn(CMD_RADIO_RESUME, names, text)
+            self.assertNotIn(CMD_THINK, names, text)
+
+    def test_stops_phone(self):
+        for mode, playing in ((STATE_BT_MODE, False), (STATE_BASE, True)):
+            agent, _radio, audio, _names = self.say("стоп", mode, playing)
+            self.assertEqual(audio.disabled, 1)
+            self.assertEqual(agent.state.state, STATE_BASE)
+
+    def test_broken_radio_does_not_block_the_rest(self):
+        agent, _radio, audio, _names = self.say(
+            "стоп", STATE_BT_MODE, error=OSError("сеть"))
+        self.assertEqual(audio.disabled, 1)
+        self.assertEqual(agent.state.state, STATE_BASE)
+
+    def test_other_phrases_keep_their_meaning(self):
+        for text in ("не выключай радио", "выключи свет", "выключи блютус",
+                     "что такое стоп кран", "стоп диалог", "радио",
+                     "выключи автояркость", "почему не работает стоп"):
+            _agent, radio, _audio, _names = self.say(text)
+            self.assertEqual(radio.stops, 0, text)
 
 
 class MatchTest(unittest.TestCase):

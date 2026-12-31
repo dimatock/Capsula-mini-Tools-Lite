@@ -4,9 +4,13 @@
 Имена - `ГГГГММДД-ЧЧММСС-ui.log`.
 """
 
+import gc
 import os
 import sys
 
+# Без порога MicroPython собирает мусор, только заполнив всю кучу, и процесс
+# постоянно занимает в памяти весь heapsize.
+GC_THRESHOLD = 64 * 1024
 MAX_FILE = 128 * 1024
 MAX_TOTAL = 2048 * 1024
 
@@ -172,6 +176,8 @@ def _read_stdin(size=4096):
 
 
 def main():
+    if hasattr(gc, "threshold"):  # в CPython его нет
+        gc.threshold(GC_THRESHOLD)
     folder = sys.argv[1] if len(sys.argv) > 1 else "/home/microp/logs"
     writer = LogWriter(folder)
     writer.open()

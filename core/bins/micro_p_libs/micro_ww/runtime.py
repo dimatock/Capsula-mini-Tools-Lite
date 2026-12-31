@@ -35,6 +35,50 @@ def default_library():
     return host if _exists(host) else base + "/bins/libc_ww.so"
 
 
+def _same_files(first, second):
+    try:
+        with open(first, "rb") as one, open(second, "rb") as two:
+            while True:
+                left = one.read(4096)
+                if left != two.read(4096):
+                    return False
+                if not left:
+                    return True
+    except OSError:
+        return False
+
+
+def second_library(path=None):
+    """Копия библиотеки для второй модели.
+
+    `libc_ww.so` хранит одну модель на процесс, а файл с другим именем
+    загружается отдельно, со своими переменными.
+    """
+    import os
+    source = str(path or default_library())
+    target = source[:-3] + "_2.so"
+    if _same_files(source, target):
+        return target
+    # Замена через rename: старая копия может быть ещё загружена.
+    temp = target + ".tmp"
+    try:
+        with open(source, "rb") as reader, open(temp, "wb") as writer:
+            while True:
+                block = reader.read(4096)
+                if not block:
+                    break
+                writer.write(block)
+        os.rename(temp, target)
+    except OSError as exc:
+        # Обрывок на заполненном диске не должен занимать место.
+        try:
+            os.remove(temp)
+        except OSError:
+            pass
+        raise WwError("не скопировать {}: {}".format(source, exc))
+    return target
+
+
 class Runtime:
     """Один открытый экземпляр C-рантайма."""
 

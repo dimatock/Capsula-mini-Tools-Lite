@@ -5,6 +5,7 @@
 статус.
 """
 
+import gc
 import time
 
 try:
@@ -18,6 +19,9 @@ from micro_player.config import PlayerConfig
 from micro_player.player import Player
 from micro_player.resolver import MediaOpener
 
+# Без порога MicroPython собирает мусор, только заполнив всю кучу, и процесс
+# постоянно занимает в памяти весь heapsize.
+GC_THRESHOLD = 1024 * 1024
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 8767
 MAX_BYTES = 1024
@@ -631,6 +635,8 @@ class PlayerServer:
 
 
 def main(host=DEFAULT_HOST, port=DEFAULT_PORT):
+    if hasattr(gc, "threshold"):  # в CPython его нет
+        gc.threshold(GC_THRESHOLD)
     service = PlayerService()
     server = PlayerServer(service, host=host, port=port, log=print)
     try:

@@ -5,8 +5,11 @@
 трогается.
 """
 
+import gc
+
 from micro_agent.commands import CommandContext, parse as parse_command
-from micro_agent.intent import normalize as normalize_text, strip_name
+from micro_agent.intent import (
+    normalize as normalize_text, only_words, strip_name)
 from micro_agent.config import Config
 from micro_agent.core import events as ev
 from micro_agent.core.buttons import (
@@ -21,6 +24,9 @@ from micro_agent.core.state import (
     radio_excluded_text)
 from micro_radio.text import announce_name, speech_text
 
+# Без порога MicroPython собирает мусор, только заполнив всю кучу, и процесс
+# постоянно занимает в памяти весь heapsize.
+GC_THRESHOLD = 1024 * 1024
 ERROR_RECOVER_MS = 5000
 ERROR_TASK = "error-recovery"
 RADIO_PLAYING_TEXT = "Сейчас радио играет"
@@ -61,6 +67,16 @@ RADIO_TRACK_PHRASES = (
     "назови песню",
 )
 RADIO_TRACK_UNKNOWN_TEXT = "Название трека не известно"
+# «Стоп» - общий рубильник: вся фраза только из этих слов.
+STOP_WORDS = (
+    "стоп", "stop", "останови", "остановись", "остановить",
+    "выключи", "выключай", "выключить", "выруби", "отключи", "заглуши",
+)
+STOP_HELPERS = (
+    "радио", "музыку", "музыка", "плеер", "проигрыватель", "станцию",
+    "песню", "трек", "воспроизведение", "все", "это", "эту", "а", "ну",
+    "уже", "сейчас", "давай", "пожалуйста",
+)
 CANCEL_PHRASES = (
     "отмена", "отмени", "хватит", "не надо", "ничего", "выход",
     "закончи диалог", "закончить диалог", "прекрати диалог", "стоп диалог",
@@ -283,12 +299,6 @@ class Agent:
         if radio is None:
             return None
         words = value.split(" ")
-        if value in ("стоп", "стоп радио", "выключи радио",
-                     "выключи", "останови радио"):
-            if self._radio_status(radio).get("state") in (None, "idle"):
-                return None
-            radio.stop()
-            return Event(ev.RADIO_STOPPED)
         if _is_exclude_phrase(value):
             exclude = getattr(radio, "exclude_current", None)
             station = exclude() if callable(exclude) else None
@@ -430,6 +440,23 @@ class Agent:
             return Event(ev.RADIO_STOPPED)
         return replacement
 
+    def _stop_all(self):
+        """«Стоп»: выключить всё, что звучит; ошибка не мешает остальному."""
+        print("STOP all")
+        radio = self.services.get("radio")
+        if radio is not None:
+            try:
+                radio.stop()
+            except Exception as exc:
+                print("STOP radio", type(exc).__name__, str(exc))
+        if self.state.return_mode == STATE_BT_MODE or self._bt_audio():
+            # Поставить телефон на паузу нечем (нет AVRCP).
+            try:
+                self.services["audio"].bt_disable()
+            except Exception as exc:
+                print("STOP bluetooth", type(exc).__name__, str(exc))
+        return Event(ev.RADIO_STOPPED)
+
     def _commands_for(self, event):
         """Прямая команда из ASR-текста вместо вопроса LLM."""
         if not hasattr(event, "kind") or event.kind != ev.UTTERANCE:
@@ -439,6 +466,8 @@ class Agent:
         if normalized in CANCEL_PHRASES:
             print("CANCEL voice")
             return Event(ev.CANCEL)
+        if only_words(normalized, STOP_WORDS, (), STOP_HELPERS):
+            return self._stop_all()
         if self.command_context is not None:
             command = parse_command(normalized)
             if command is not None:
@@ -499,7 +528,7 @@ class Agent:
             self.on("ui", lambda data: ui.show(data.get("mode")))
         if audio is not None:
             self.services["audio"] = audio
-            self.on("ack", lambda data: audio.ack())
+            self.on("ack", lambda data: self._ack(audio))
             self.on("bt_audio", lambda data: self._bt_audio_state(audio, data))
             if callable(getattr(audio, "poll", None)):
                 self.add(audio)
@@ -588,6 +617,8 @@ class Agent:
         except Exception as exc:
             print("BUTTONS error", type(exc).__name__, str(exc))
             return False
+        if not events:
+            return False
         try:
             actions = self.router.route(events, self._button_context())
         except Exception as exc:
@@ -598,19 +629,42 @@ class Agent:
                 return True
         return False
 
+    def _holding(self, speech):
+        """Идёт ли запись фразы, сказанной вместе с именем."""
+        holding = getattr(speech, "holding", None)
+        return callable(holding) and holding()
+
+    def _ack(self, audio):
+        # Сигнал заглушил бы команду, сказанную сразу после имени: он
+        # прозвучит из capture(), если после имени замолчали.
+        if not self._holding(self.services.get("speech")):
+            audio.ack()
+
+    def _prompt(self):
+        audio = self.services.get("audio")
+        if audio is not None:
+            try:
+                audio.ack()
+            except Exception as exc:
+                print("ACK", type(exc).__name__, str(exc))
+
     def _start_asr(self, speech):
         if self.state.dialog and self.state.state == STATE_ASR:
             print("DIALOG ask")
         # Микрофон один: сначала освобождаем его от wake word.
-        try:
-            speech.stop()
-        except Exception:
-            pass
+        holding = self._holding(speech)
+        if not holding:
+            try:
+                speech.stop()
+            except Exception:
+                pass
         # Затем переводим состояние в ASR и делаем захват с проверкой
         # отмены между окнами микрофона.
         self.post(Event(ev.ASR_STARTED))
         try:
-            text = speech.capture(cancel=self._poll_capture_cancel)
+            options = {"prompt": self._prompt} if holding else {}
+            text = speech.capture(cancel=self._poll_capture_cancel,
+                                  **options)
         except Exception as exc:
             try:
                 from micro_asr.errors import AsrCancelled
@@ -626,14 +680,24 @@ class Agent:
         if text:
             print("ASR:", text)
             print("ASR text", len(text))
-            self.post(Event(ev.UTTERANCE, text=text))
+            heard = getattr(speech, "heard", "")
+            if self.state.return_mode in (STATE_MEDIA, STATE_BT_MODE):
+                # До имени распозналась музыка, а не разговор.
+                heard = ""
+            if heard:
+                # Чужой разговор в журнал не пишем, только его длину.
+                print("ASR heard", len(heard))
+            self.post(Event(ev.UTTERANCE, text=text, heard=heard))
         else:
             print("ASR empty")
             self.post(Event(ev.UTTERANCE_EMPTY))
 
     def _think(self, assistant, data):
         try:
-            answer = assistant.ask(data.get("text", ""))
+            heard = data.get("heard")
+            text = data.get("text", "")
+            answer = (assistant.ask(text, heard=heard) if heard
+                      else assistant.ask(text))
         except Exception as exc:
             self.post(Event(ev.ERROR, message=str(exc),
                             recover_ms=ERROR_RECOVER_MS))
@@ -683,6 +747,10 @@ class Agent:
             events = buttons.poll(self._now_ms)
         except Exception as exc:
             print("BUTTONS error", type(exc).__name__, str(exc))
+            return []
+        # `_button_context()` запускает `pactl`: делать это на каждом шаге
+        # нельзя, пока он идёт, теряется звук ключевой фразы.
+        if not events:
             return []
         actions = self.router.route(events, self._button_context())
         for action in actions:
@@ -928,13 +996,23 @@ class Agent:
         if not callable(wait):
             return
         try:
+            music = getattr(speech, "set_music", None)
+            if callable(music):
+                music(self.state.state == STATE_MEDIA)
             event = wait(timeout=0)
         except Exception as exc:
             self.post(Event(ev.ERROR, message=str(exc),
                             recover_ms=ERROR_RECOVER_MS))
             return
         if event is not None:
-            print("WAKE")
+            average = event.get("average")
+            level = event.get("level")
+            confirm = event.get("confirm")
+            print("WAKE" if average is None
+                  else "WAKE {:.2f}".format(average),
+                  "level", "-" if level is None else int(level),
+                  "confirm", "-" if confirm is None
+                  else "{:.2f}".format(confirm))
             self.post(Event(ev.KEYWORD_DETECTED))
 
     def tick(self, now_ms):
@@ -1188,6 +1266,14 @@ def build_state(settings):
     return StateMachine(dialog=settings.get_bool("agent", "dialog"))
 
 
+def build_asr_options(settings):
+    """Параметры движка распознавания из `[asr]`."""
+    if (settings.get("asr", "engine") or "").strip() != "tinyasr":
+        return {}
+    return {"threads": settings.get_int("asr", "threads", 1, 4),
+            "keep": settings.get_bool("asr", "keep", True)}
+
+
 def build_speech(settings, config=None):
     """Речь: `[ww]` - фраза, `[asr]` - запись вопроса, `[agent]` - предел."""
     from micro_agent.modules.speech import Speech
@@ -1197,6 +1283,15 @@ def build_speech(settings, config=None):
         threshold=settings.get_float("ww", "threshold", 0.0, 1.0),
         window=settings.get_int("ww", "window", 1, 1000),
         cooldown_ms=settings.get_int("ww", "cooldown_ms", 0),
+        music_mic=settings.get("ww", "music_mic").strip().lower(),
+        music_threshold=settings.get_float(
+            "ww", "music_threshold", 0.01, 1.0),
+        music_window=settings.get_int("ww", "music_window", 1, 1000),
+        confirm_model=settings.get("ww", "confirm_model"),
+        confirm_threshold=settings.get_float(
+            "ww", "confirm_threshold", 0.01, 1.0),
+        confirm_mode=settings.get("ww", "confirm_mode").strip().lower(),
+        confirm_floor=settings.get_float("ww", "confirm_floor", 0.0, 1.0),
         mic_source=config.mic_source,
         max_seconds=config.max_utterance,
         asr_engine=settings.get("asr", "engine") or "yandexv1",
@@ -1204,7 +1299,11 @@ def build_speech(settings, config=None):
             "asr", "threshold_db", -120.0, 0.0),
         asr_min_speech=settings.get_float(
             "asr", "min_speech", 0.01, 10.0),
-        asr_silence=settings.get_float("asr", "silence", 0.1, 10.0))
+        asr_silence=settings.get_float("asr", "silence", 0.1, 10.0),
+        asr_fallback=settings.get("asr", "fallback"),
+        asr_options=build_asr_options(settings),
+        preroll=settings.get_float("asr", "preroll", 0.0, 10.0),
+        names=[normalize_text(name) for name in wake_names(settings)])
 
 
 def build_radio(settings):
@@ -1268,6 +1367,9 @@ def apply_saved_volume(audio, settings):
 
 
 def main():
+    if hasattr(gc, "threshold"):  # в CPython его нет
+        gc.threshold(GC_THRESHOLD)
+
     from micro_agent.adapters.assistant import EchoAssistant, LlmAssistant
     from micro_agent.modules.audio import Audio
     from micro_agent.modules.net import Network
@@ -1289,11 +1391,20 @@ def main():
     speech = build_speech(settings, config)
     print("WW threshold", speech.threshold,
           "window", speech.window,
-          "cooldown", speech.cooldown_ms)
+          "cooldown", speech.cooldown_ms,
+          "music_mic", speech.music_mic,
+          "music_threshold", speech.music_threshold,
+          "music_window", speech.music_window,
+          "confirm_model", speech.confirm_model or "-",
+          "confirm_threshold", speech.confirm_threshold,
+          "confirm_mode", speech.confirm_mode,
+          "confirm_floor", speech.confirm_floor)
     print("ASR", speech.asr_engine,
           "threshold", speech.asr_threshold_db,
           "min_speech", speech.asr_min_speech,
-          "silence", speech.asr_silence)
+          "silence", speech.asr_silence,
+          "preroll", speech.preroll,
+          "fallback", speech.asr_fallback or "-")
     tts = Tts(
         engine=settings.get("tts", "engine") or "edge",
         voice=settings.get("tts", "voice") or None,

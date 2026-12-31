@@ -42,6 +42,8 @@ def _load_builtins():
     register_engine("fake", FakeEngine)
     from micro_asr.engines.yandexv1 import YandexV1Engine
     register_engine("yandexv1", YandexV1Engine)
+    from micro_asr.engines.tinyasr import TinyAsrEngine
+    register_engine("tinyasr", TinyAsrEngine)
 
 
 def register_engine(name, factory, replace=False):

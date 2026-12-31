@@ -62,11 +62,12 @@ class ProbabilityWindow:
         self._values = []
         self._last_detect_ms = None
 
-    def push(self, probability, now_ms=None):
+    def push(self, probability, now_ms=None, allowed=True):
         """Добавить вероятность; вернуть снимок окна.
 
-        `detected` - окно заполнено, среднее не ниже порога и пауза
-        после прошлого срабатывания прошла.
+        `reached` - окно заполнено, среднее не ниже порога и пауза
+        после прошлого срабатывания прошла. `detected` - то же, но
+        только при `allowed`: отказ паузу не начинает.
         """
         probability = _number(probability, "probability", 0.0, 1.0)
         if now_ms is None:
@@ -80,15 +81,17 @@ class ProbabilityWindow:
 
         average = self.average
         full = self.full
-        detected = full and average >= self.cutoff
-        if detected and self._last_detect_ms is not None:
+        reached = full and average >= self.cutoff
+        if reached and self._last_detect_ms is not None:
             if now_ms - self._last_detect_ms < self.cooldown_ms:
-                detected = False
+                reached = False
+        detected = bool(reached and allowed)
         if detected:
             self._last_detect_ms = now_ms
 
         return {
             "detected": detected,
+            "reached": reached,
             "average": average,
             "probability": probability,
             "count": len(self._values),

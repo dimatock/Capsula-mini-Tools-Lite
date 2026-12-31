@@ -23,6 +23,12 @@ DEFAULT_START_TIMEOUT = 5.0
 DEFAULT_MAX_SECONDS = 25.0
 DEFAULT_MIN_SPEECH = 0.3
 MIC_CHUNK_BYTES = 640
+# Движку без времени слов - только хвост `lead`: чужой разговор от команды
+# не отделить, а движок может быть облачным.
+SHORT_LEAD_SECONDS = 1.0
+# Через столько тишины подать сигнал и столько не считать его речью.
+PROMPT_SECONDS = 0.7
+PROMPT_SKIP_SECONDS = 0.2
 
 
 def _positive_number(value, name):
@@ -38,11 +44,19 @@ class ASR:
     """Распознавание речи: микрофон, память, файл."""
 
     def __init__(self, engine=None, language=None, sample_rate=None,
-                 engine_options=None, mic=None):
+                 engine_options=None, mic=None, fallback=None,
+                 fallback_options=None):
         self.config = Config(
             engine=engine, language=language,
             sample_rate=sample_rate, engine_options=engine_options)
         self._mic = mic
+        self._fallback = fallback
+        self._fallback_options = dict(fallback_options or {})
+        self._fallback_engine = None
+        # Почему последний вопрос разбирал запасной движок; None - не он.
+        self.fallback_error = None
+        # Сколько секунд `lead` вошло в последнее распознавание.
+        self.lead_seconds = 0.0
         self._engine = None
         self._rate = self.config.sample_rate
         self._pending = None
@@ -236,29 +250,45 @@ class ASR:
 
     def _read_until_silence(self, mic, silence, max_seconds,
                             start_timeout, min_speech, threshold_db,
-                            cancel=None):
+                            cancel=None, lead=b"", prompt=None,
+                            drop_db=None):
         detector = SpeechDetector(
             rate=self.config.sample_rate,
             silence=silence,
             start_timeout=start_timeout,
             max_seconds=max_seconds,
             min_speech=min_speech,
-            threshold_db=threshold_db)
-        data = bytearray()
-        while not detector.finished:
+            threshold_db=threshold_db, drop_db=drop_db)
+        data = bytearray(lead)
+        second = self.config.sample_rate * 2
+        skip = 0
+        while True:
             self._check_cancel(cancel)
+            if (prompt is not None and not detector.speech
+                    and (detector.finished or detector.silent
+                         and detector.elapsed >= PROMPT_SECONDS)):
+                # Был только отзвук имени: ждём вопрос заново.
+                prompt()
+                prompt = None
+                skip = int(PROMPT_SKIP_SECONDS * second)
+                detector.reset()
+            if detector.finished:
+                break
             chunk = mic.read(MIC_CHUNK_BYTES)
             if not chunk:
                 detector.finish()
                 break
             data.extend(chunk)
-            detector.feed(chunk)
+            if skip > 0:
+                skip -= len(chunk)
+            else:
+                detector.feed(chunk)
             self._check_cancel(cancel)
         return bytes(data), detector.speech
 
     def _capture(self, seconds, until_silence, max_seconds,
                  start_timeout, min_speech, threshold_db,
-                 cancel=None):
+                 cancel=None, lead=b"", prompt=None, drop_db=None):
         self._check()
         if cancel is not None and not callable(cancel):
             raise AsrError("cancel должен быть вызываемым")
@@ -279,7 +309,8 @@ class ASR:
                                                  "until_silence"))
                 pcm, speech = self._read_until_silence(
                     mic, silence, max_seconds, start_timeout,
-                    min_speech, threshold_db, cancel=cancel)
+                    min_speech, threshold_db, cancel=cancel, lead=lead,
+                    prompt=prompt, drop_db=drop_db)
         except AsrCancelled:
             if not job.finished():
                 job.mark_stopped()
@@ -321,15 +352,50 @@ class ASR:
                max_seconds=DEFAULT_MAX_SECONDS,
                start_timeout=DEFAULT_START_TIMEOUT,
                min_speech=DEFAULT_MIN_SPEECH, threshold_db=None,
-               cancel=None):
-        """Записать с микрофона и распознать; пустая строка - тишина."""
-        job, pcm = self._capture(
-            seconds, until_silence, max_seconds, start_timeout,
-            min_speech, threshold_db, cancel=cancel)
+               cancel=None, lead=b"", prompt=None, drop_db=None):
+        """Записать с микрофона и распознать; пустая строка - тишина.
+
+        `lead` - звук прямо перед записью: он войдёт в распознавание, но
+        не считается началом речи. `prompt()` вызывается один раз, если
+        человек молчит.
+        """
+        self.fallback_error = None
+        self._prepare_engine()
+        second = self.config.sample_rate * 2
+        short = int(SHORT_LEAD_SECONDS * second)
+        engine = self._engine
+        if getattr(engine, "took", ""):
+            engine.took = ""  # иначе в журнале останется прошлый вопрос
+        if engine is None or not engine.capabilities().get("words"):
+            lead = lead[-short:]
+        limit = engine.max_seconds() if engine is not None else max_seconds
+        if self._fallback is None:
+            max_seconds = min(
+                max_seconds, limit - min(len(lead), short) / float(second))
+        try:
+            job, pcm = self._capture(
+                seconds, until_silence, max_seconds, start_timeout,
+                min_speech, threshold_db, cancel=cancel, lead=lead,
+                prompt=prompt, drop_db=drop_db)
+        except Exception:
+            self._abort_engine()
+            raise
         if not job.speech or not pcm:
+            self._abort_engine()
             job.mark_done("", speech=False)
             return ""
+        # Длинному вопросу - меньше звука до него.
+        extra = min(len(pcm) - int(limit * second), len(lead) - short)
+        if extra > 0:
+            extra += extra % 2
+            pcm = pcm[extra:]
+            lead = lead[extra:]
+        self.lead_seconds = len(lead) / float(second)
+        if self._engine is not None:
+            self._engine.cancel = cancel
         try:
+            if self._fallback is not None:
+                return self._listen_fallback(job, pcm, len(lead))
             self._ensure_engine()
             prepared = audio.prepare(
                 pcm, self.config.sample_rate, 1, 2, self._rate)
@@ -338,6 +404,10 @@ class ASR:
             job.mark_preparing()
             job.mark_recognizing()
             text = self._engine.recognize(prepared)
+        except AsrCancelled:
+            if not job.finished():
+                job.mark_stopped()
+            raise
         except AsrError as exc:
             if not job.finished():
                 job.fail(str(exc))
@@ -347,6 +417,63 @@ class ASR:
             if not job.finished():
                 job.fail(message)
             raise AsrError(message)
+        job.mark_done(text, speech=True)
+        return text
+
+    def words(self):
+        """Слова последнего вопроса со временем; None - движок не умеет."""
+        if self.fallback_error is not None or self._engine is None:
+            return None
+        return getattr(self._engine, "words", None)
+
+    def took(self):
+        """Сколько работал движок, для журнала."""
+        return getattr(self._engine, "took", "") if self._engine else ""
+
+    def prepare(self):
+        """Заранее запустить движок, чтобы первый вопрос не ждал."""
+        self._check()
+        self._prepare_engine()
+
+    def _prepare_engine(self):
+        """Пусть движок грузит модель, пока человек говорит."""
+        try:
+            self._ensure_engine()
+            prepare = getattr(self._engine, "prepare", None)
+            if callable(prepare):
+                prepare()
+        except Exception:
+            # Причина повторится при распознавании, там её и обработают.
+            pass
+
+    def _abort_engine(self):
+        abort = getattr(self._engine, "abort", None)
+        if callable(abort):
+            abort()
+
+    def _listen_fallback(self, job, pcm, lead):
+        """Распознать; при сбое отдать запись запасному движку."""
+        job.mark_preparing()
+        job.mark_recognizing()
+        try:
+            self._ensure_engine()
+            job.engine = self._engine.name
+            text = self._engine.recognize(pcm)
+        except AsrCancelled:
+            job.mark_stopped()
+            raise
+        except Exception as exc:
+            self.fallback_error = str(exc)
+            if self._fallback_engine is None:
+                engine = get_engine(self._fallback)
+                engine.open(language=self.config.language,
+                            sample_rate=self.config.sample_rate,
+                            **self._fallback_options)
+                self._fallback_engine = engine
+            job.engine = self._fallback_engine.name
+            tail = int(SHORT_LEAD_SECONDS * self.config.sample_rate) * 2
+            text = self._fallback_engine.recognize(
+                pcm[max(0, lead - tail):])
         job.mark_done(text, speech=True)
         return text
 
@@ -378,6 +505,12 @@ class ASR:
                     self._engine.close()
                 except Exception:
                     pass
+            if self._fallback_engine is not None:
+                try:
+                    self._fallback_engine.close()
+                except Exception:
+                    pass
+            self._fallback_engine = None
             self._engine = None
             self._pending = None
             self._closed = True
