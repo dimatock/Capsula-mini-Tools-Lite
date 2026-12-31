@@ -5,6 +5,8 @@
 памяти есть кооперативный режим `submit` + `pump`.
 """
 
+import time
+
 from micro_asr import audio
 from micro_asr.config import Config
 from micro_asr.engines.base import check_format
@@ -29,6 +31,15 @@ SHORT_LEAD_SECONDS = 1.0
 # Через столько тишины подать сигнал и столько не считать его речью.
 PROMPT_SECONDS = 0.7
 PROMPT_SKIP_SECONDS = 0.2
+# Через столько тишины начать разбор, не дожидаясь конца записи. Щелчок
+# короче `EARLY_SLACK` секунд готовый разбор не отменяет.
+EARLY_SECONDS = 0.3
+EARLY_SLACK = 0.07
+
+
+def _now_ms():
+    ticks = getattr(time, "ticks_ms", None)
+    return ticks() if ticks is not None else int(time.monotonic() * 1000)
 
 
 def _positive_number(value, name):
@@ -38,6 +49,79 @@ def _positive_number(value, name):
     if value <= 0:
         raise AsrError("{} должен быть больше нуля".format(name))
     return value
+
+
+class _Early:
+    """Разбор уже сказанного, пока запись ещё идёт.
+
+    Человек замолчал ненадолго - движок начинает работать. Если речь
+    продолжилась, этот разбор не годится, и он начнётся заново.
+    """
+
+    def __init__(self, engine, quick, finished, trim):
+        self._engine = engine
+        self._quick = quick
+        self._finished = finished
+        self._trim = trim
+        self._heard = 0.0       # сколько речи было в отданной записи
+        self._running = False
+        self._done = None       # ответ `finished` для этого текста
+        self.error = None
+        self.text = None
+
+    def _same(self, detector):
+        return detector.speech_seconds - self._heard <= EARLY_SLACK
+
+    def step(self, detector, data):
+        """`True` - фраза закончена и разобрана, запись не нужна."""
+        if self.error is not None:
+            return False
+        try:
+            if self._running:
+                text = self._engine.poll()
+                if text is not None:
+                    self._running = False
+                    if self._same(detector):
+                        self.text = text
+                        self._done = None
+                    else:
+                        self._engine.prepare()
+            if self.text is not None and not self._same(detector):
+                self.text = None
+                self._engine.prepare()
+            if (self.text is None and not self._running and detector.speech
+                    and detector.quiet >= EARLY_SECONDS):
+                self._engine.begin(self._trim(bytes(data))[0])
+                self._running = True
+                self._heard = detector.speech_seconds
+        except AsrCancelled:
+            raise
+        except Exception as exc:
+            # Вся запись пойдёт обычным путём: запасному движку или снова
+            # этому.
+            self.error = exc
+            self._running = False
+            self.text = None
+            return False
+        if self.text is None or detector.quiet < self._quick:
+            return False
+        if self._done is None:
+            self._done = bool(self._finished(self.text))
+        return self._done
+
+    def finish(self, detector):
+        """Текст всей записи или `None`, если её нужно разобрать."""
+        if self.error is not None or not self._same(detector):
+            return None
+        if self._running:
+            self._running = False
+            try:
+                self.text = self._engine.wait()
+            except AsrCancelled:
+                raise
+            except Exception as exc:
+                self.error = exc
+        return self.text
 
 
 class ASR:
@@ -57,6 +141,12 @@ class ASR:
         self.fallback_error = None
         # Сколько секунд `lead` вошло в последнее распознавание.
         self.lead_seconds = 0.0
+        # Сколько секунд молчали к концу последней записи.
+        self.quiet_seconds = 0.0
+        # Когда закончилась последняя запись, по часам `_now_ms()`.
+        self.ended_ms = 0
+        self._early = None
+        self._early_text = None
         self._engine = None
         self._rate = self.config.sample_rate
         self._pending = None
@@ -283,7 +373,13 @@ class ASR:
                 skip -= len(chunk)
             else:
                 detector.feed(chunk)
+            if self._early is not None and self._early.step(detector, data):
+                break
             self._check_cancel(cancel)
+        self.quiet_seconds = detector.quiet
+        self.ended_ms = _now_ms()
+        if self._early is not None and detector.speech:
+            self._early_text = self._early.finish(detector)
         return bytes(data), detector.speech
 
     def _capture(self, seconds, until_silence, max_seconds,
@@ -341,6 +437,7 @@ class ASR:
                 min_speech=DEFAULT_MIN_SPEECH, threshold_db=None,
                 cancel=None):
         """Записать звук и вернуть PCM; без распознавания."""
+        self._early = None      # остался от прошлого `listen()`
         job, pcm = self._capture(
             seconds, until_silence, max_seconds, start_timeout,
             min_speech, threshold_db, cancel=cancel)
@@ -352,8 +449,15 @@ class ASR:
                max_seconds=DEFAULT_MAX_SECONDS,
                start_timeout=DEFAULT_START_TIMEOUT,
                min_speech=DEFAULT_MIN_SPEECH, threshold_db=None,
-               cancel=None, lead=b"", prompt=None, drop_db=None):
+               cancel=None, lead=b"", prompt=None, drop_db=None,
+               quick=None, finished=None):
         """Записать с микрофона и распознать; пустая строка - тишина.
+
+        `finished(text)` решает по уже разобранным словам, закончена ли
+        мысль: тогда хватает `quick` секунд тишины вместо
+        `until_silence`. Работает с движком, который умеет разбирать в
+        фоне. В этот момент `words()` и `lead_seconds` уже относятся к
+        этим словам.
 
         `lead` - звук прямо перед записью: он войдёт в распознавание, но
         не считается началом речи. `prompt()` вызывается один раз, если
@@ -372,6 +476,23 @@ class ASR:
         if self._fallback is None:
             max_seconds = min(
                 max_seconds, limit - min(len(lead), short) / float(second))
+
+        def trim(pcm):
+            """Длинному вопросу - меньше звука до него."""
+            extra = min(len(pcm) - int(limit * second), len(lead) - short)
+            extra = max(0, extra + extra % 2)
+            kept = len(lead) - extra
+            self.lead_seconds = kept / float(second)
+            return pcm[extra:] if extra else pcm, kept
+
+        self.quiet_seconds = 0.0
+        self._early_text = None
+        self._early = None
+        if engine is not None:
+            engine.cancel = cancel
+            if (quick and finished is not None and seconds is None
+                    and engine.capabilities().get("background")):
+                self._early = _Early(engine, quick, finished, trim)
         try:
             job, pcm = self._capture(
                 seconds, until_silence, max_seconds, start_timeout,
@@ -384,18 +505,16 @@ class ASR:
             self._abort_engine()
             job.mark_done("", speech=False)
             return ""
-        # Длинному вопросу - меньше звука до него.
-        extra = min(len(pcm) - int(limit * second), len(lead) - short)
-        if extra > 0:
-            extra += extra % 2
-            pcm = pcm[extra:]
-            lead = lead[extra:]
-        self.lead_seconds = len(lead) / float(second)
+        if self._early_text is not None:
+            job.engine = self._engine.name
+            job.mark_done(self._early_text, speech=True)
+            return self._early_text
+        pcm, kept = trim(pcm)
         if self._engine is not None:
             self._engine.cancel = cancel
         try:
             if self._fallback is not None:
-                return self._listen_fallback(job, pcm, len(lead))
+                return self._listen_fallback(job, pcm, kept)
             self._ensure_engine()
             prepared = audio.prepare(
                 pcm, self.config.sample_rate, 1, 2, self._rate)
@@ -458,6 +577,8 @@ class ASR:
         try:
             self._ensure_engine()
             job.engine = self._engine.name
+            if self._early is not None and self._early.error is not None:
+                raise self._early.error     # второй раз ждать сбоя незачем
             text = self._engine.recognize(pcm)
         except AsrCancelled:
             job.mark_stopped()

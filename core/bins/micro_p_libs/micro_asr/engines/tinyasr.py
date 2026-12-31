@@ -105,6 +105,8 @@ class TinyAsrEngine(Engine):
         self.took = ""
         self.cancel = None
         self._task = None
+        self._started = None    # когда отдали запись, на которую нет ответа
+        self._limit = 0
 
     def open(self, language=None, sample_rate=RATE, program=PROGRAM,
              model=MODEL, vad=VAD, threads=DEFAULT_THREADS,
@@ -128,7 +130,8 @@ class TinyAsrEngine(Engine):
         self._opened = True
 
     def capabilities(self):
-        return {"stream": False, "languages": False, "words": True}
+        return {"stream": False, "languages": False, "words": True,
+                "background": True}
 
     def format(self):
         return AudioFormat(RATE)
@@ -191,9 +194,14 @@ class TinyAsrEngine(Engine):
         """Вопроса не будет; с `keep` программа ждёт следующий."""
         if not self._keep:
             self._kill()
+        elif self._started is not None:
+            # Разбор ещё идёт: быстрее начать заново, чем ждать его.
+            self._kill()
+            self.prepare()
 
     def _kill(self):
         """Остановить программу и убрать её файлы."""
+        self._started = None
         if self._task is None:
             return
         if self._alive():
@@ -207,6 +215,13 @@ class TinyAsrEngine(Engine):
         self._task = None
 
     def recognize(self, pcm):
+        if self._started is not None:
+            self.wait()     # ответ на прошлую запись уже не нужен
+        self.begin(pcm)
+        return self.wait()
+
+    def begin(self, pcm):
+        """Отдать запись и не ждать: ответ заберёт `poll()`."""
         self._require_opened()
         self.words = []
         seconds = len(pcm) / (2.0 * RATE)
@@ -218,47 +233,61 @@ class TinyAsrEngine(Engine):
             # Погибшую во время записи не перезапускаем: погибнет снова.
             if self._task is None:
                 self.prepare()
-            self.words = parse_words(self._run(pcm, seconds))
-        except AsrCancelled:
-            # Разбор ещё идёт: быстрее начать заново, чем ждать его.
+            base = self._task
+            with open(base + ".pcm.part", "wb") as handle:
+                handle.write(pcm)
+            os.rename(base + ".pcm.part", base + ".pcm")
+        except Exception:
             self._kill()
-            if self._keep:
-                self.prepare()
             raise
+        self._limit = int(1000 * (WAIT_SECONDS + WAIT_PER_SECOND * seconds))
+        self._started = _now_ms()
+
+    def poll(self):
+        """Распознанный текст или `None`, если разбор ещё идёт."""
+        if self._started is None:
+            return None
+        base = self._task
+        try:
+            if not _exists(base + ".out"):
+                if not self._alive() and not _exists(base + ".out"):
+                    try:
+                        error = _read(base + ".err").strip()
+                    except OSError:
+                        error = ""
+                    raise AsrError("TinyASR завершился: {}".format(
+                        error or "без сообщения"))
+                if _elapsed(_now_ms(), self._started) > self._limit:
+                    raise AsrError("TinyASR: нет ответа {} мс".format(
+                        self._limit))
+                return None
+            text = _read(base + ".out")
+            self.took = "{} wait {}".format(
+                text.split("\n", 1)[0].strip("# "),
+                _elapsed(_now_ms(), self._started))
+            self.words = parse_words(text)
         except Exception:
             self._kill()
             raise
         if self._keep:
-            _remove(self._task + ".out")
+            _remove(base + ".out")
+            self._started = None
         else:
             self._kill()
         return " ".join(word[2] for word in self.words)
 
-    def _run(self, pcm, seconds):
-        base = self._task
-        with open(base + ".pcm.part", "wb") as handle:
-            handle.write(pcm)
-        os.rename(base + ".pcm.part", base + ".pcm")
-        started = _now_ms()
-        limit = int(1000 * (WAIT_SECONDS + WAIT_PER_SECOND * seconds))
-        while not _exists(base + ".out"):
+    def wait(self):
+        """Дождаться ответа на отданную запись."""
+        while True:
             if self.cancel is not None and self.cancel():
+                self._kill()
+                if self._keep:
+                    self.prepare()
                 raise AsrCancelled("распознавание отменено")
-            if not self._alive() and not _exists(base + ".out"):
-                try:
-                    error = _read(base + ".err").strip()
-                except OSError:
-                    error = ""
-                raise AsrError("TinyASR завершился: {}".format(
-                    error or "без сообщения"))
-            if _elapsed(_now_ms(), started) > limit:
-                raise AsrError("TinyASR: нет ответа {} мс".format(limit))
+            text = self.poll()
+            if text is not None:
+                return text
             _sleep_ms(POLL_MS)
-        text = _read(base + ".out")
-        self.took = "{} wait {}".format(
-            text.split("\n", 1)[0].strip("# "),
-            _elapsed(_now_ms(), started))
-        return text
 
     def close(self):
         self._kill()

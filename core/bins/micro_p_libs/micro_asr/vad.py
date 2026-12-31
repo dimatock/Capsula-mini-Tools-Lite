@@ -141,6 +141,11 @@ class SpeechDetector:
                 or self._silence_run >= PAUSE_SECONDS)
 
     @property
+    def quiet(self):
+        """Сколько секунд молчат после речи."""
+        return self._silence_run
+
+    @property
     def elapsed(self):
         return self._elapsed
 
