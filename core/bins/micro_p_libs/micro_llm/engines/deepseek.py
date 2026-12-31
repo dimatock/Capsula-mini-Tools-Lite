@@ -117,26 +117,19 @@ def _network_error(exc):
 
 
 def _delta(text):
-    """Кусок текста из SSE-события `chat.completion.chunk`."""
-    if not text:
-        return ""
+    """`(текст, finish_reason)` из события `chat.completion.chunk`."""
     try:
         data = json.loads(text)
     except Exception:
-        return ""
+        return "", None
     if not isinstance(data, dict):
-        return ""
+        return "", None
     choices = data.get("choices") or []
-    if not choices:
-        return ""
-    choice = choices[0]
-    if not isinstance(choice, dict):
-        return ""
-    delta = choice.get("delta") or {}
-    content = delta.get("content")
-    if isinstance(content, str):
-        return content
-    return ""
+    if not choices or not isinstance(choices[0], dict):
+        return "", None
+    content = (choices[0].get("delta") or {}).get("content")
+    return (content if isinstance(content, str) else "",
+            choices[0].get("finish_reason"))
 
 
 def _error_text(body):
@@ -324,22 +317,44 @@ class DeepSeekEngine(Engine):
             "Content-Type": "application/json",
             "Accept": "text/event-stream",
         }
-        response = self._transport.start(
-            HOST, PATH, body, headers=headers,
-            timeout=self.timeout, secure=True)
+        attempt = 0
+        while True:
+            try:
+                response = self._transport.start(
+                    HOST, PATH, body, headers=headers,
+                    timeout=self.timeout, secure=True)
+            except LlmError as exc:
+                if attempt >= self.retries or not _network_error(exc):
+                    raise
+            else:
+                if response.status < 500 or attempt >= self.retries:
+                    break
+                response.close()
+            attempt += 1
+            self._pause()
         try:
             if response.status != 200:
                 data = response.read_all(limit=MAX_ERROR_BYTES)
                 self._answer(response.status, data)
             self.calls += 1
             reader = sse.SseReader(response)
+            finish = None
+            empty = True
             while True:
                 event = reader.read_event()
                 if event is None or event["done"]:
                     break
-                piece = _delta(event["data"])
+                piece, reason = _delta(event["data"])
+                finish = reason or finish
                 if piece:
+                    empty = empty and not piece.strip()
                     yield piece
+            if event is None and finish is None:
+                raise LlmError("DeepSeek: ответ оборвался")
+            if empty:
+                raise LlmError(
+                    "DeepSeek: пустой ответ (finish_reason={})".format(
+                        finish))
         finally:
             response.close()
 

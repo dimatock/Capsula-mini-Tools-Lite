@@ -1,8 +1,8 @@
 """Клиент LLM: движок + сессия.
 
 `ask()` - один запрос-ответ (блокирующий). `stream()` - то же, но
-ответ приходит кусками; история пополняется только после полного
-ответа.
+ответ приходит кусками; история пополняется, когда ответ закончился
+или его прервали.
 """
 
 from micro_llm.engine.registry import get_engine
@@ -79,25 +79,42 @@ class LlmClient:
         self._session.commit(text, answer, now_ms)
         return answer
 
-    def stream(self, text, now_ms=None):
-        """Вопрос → куски ответа; история - после полного ответа."""
+    def stream(self, text, now_ms=None, prompt=None):
+        """Вопрос → куски ответа; `prompt` - как в `ask()`.
+
+        Если ответ прервали через `close()`, в истории остаётся то, что
+        успело прийти: иначе модель не поймёт следующий вопрос.
+        """
         self._require()
-        messages = self._session.prepare(text, now_ms)
+        messages = self._session.prepare(prompt or text, now_ms)
         parts = []
         cleaner = AnswerCleaner()
-        for piece in self._engine.stream(messages):
-            if not piece:
-                continue
-            parts.append(piece)
-            flat = cleaner.feed(piece)
-            if flat:
-                yield flat
-        tail = cleaner.finish()
-        if tail:
-            yield tail
-        answer = clean_answer("".join(parts))
-        if answer and not getattr(self._engine, "last_error", None):
-            self._session.commit(text, answer, now_ms)
+        source = self._engine.stream(messages)
+        broken = False
+        try:
+            for piece in source:
+                if not piece:
+                    continue
+                parts.append(piece)
+                flat = cleaner.feed(piece)
+                if flat:
+                    yield flat
+            tail = cleaner.finish()
+            if tail:
+                yield tail
+        except Exception:
+            broken = True
+            raise
+        finally:
+            # MicroPython сам вложенный генератор не закроет, и соединение
+            # осталось бы открытым.
+            close = getattr(source, "close", None)
+            if close is not None:
+                close()
+            answer = clean_answer("".join(parts))
+            if (answer and not broken
+                    and not getattr(self._engine, "last_error", None)):
+                self._session.commit(text, answer, now_ms)
 
     def reset(self):
         """Забыть историю (системный промпт остаётся)."""

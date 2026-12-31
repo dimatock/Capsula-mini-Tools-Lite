@@ -192,27 +192,59 @@ def _failure(exc):
     return "OpenAI: " + text
 
 
-def _delta(text):
-    """Кусок текста из SSE-события `chat.completion.chunk`."""
-    if not text:
-        return ""
+def _chunk(text):
+    """`(delta, finish_reason)` из события `chat.completion.chunk`."""
     try:
         data = json.loads(text)
     except Exception:
-        return ""
+        return {}, None
     if not isinstance(data, dict):
-        return ""
+        return {}, None
+    if data.get("error"):
+        raise LlmError("OpenAI: " + (
+            _error_text(text.encode("utf-8")) or "ошибка сервиса"))
     choices = data.get("choices") or []
-    if not choices:
-        return ""
-    choice = choices[0]
-    if not isinstance(choice, dict):
-        return ""
-    delta = choice.get("delta") or {}
-    content = delta.get("content")
-    if isinstance(content, str):
-        return content
-    return ""
+    if not choices or not isinstance(choices[0], dict):
+        return {}, None
+    return choices[0].get("delta") or {}, choices[0].get("finish_reason")
+
+
+def _find_call(calls, numbers, index, ident):
+    """Место вызова в `calls` или `None`, если это новый вызов."""
+    for place in range(len(calls) - 1, -1, -1):
+        known = calls[place].get("id")
+        if ident and known and ident != known:
+            continue
+        if ident and ident == known or index in (None, numbers[place]):
+            return place
+    return None
+
+
+def _merge_calls(calls, numbers, parts):
+    """Собрать вызовы инструментов: аргументы приходят кусками.
+
+    `numbers` - номера вызовов. Сервисы нумеруют их по-разному: с нуля,
+    с единицы, все одинаково или никак, тогда вызов узнаётся по `id`.
+    """
+    for part in parts:
+        index = part.get("index")
+        ident = part.get("id")
+        place = _find_call(calls, numbers, index, ident)
+        if place is None:
+            place = len(calls)
+            numbers.append(index)
+            calls.append({"type": "function",
+                          "function": {"name": "", "arguments": ""}})
+        call = calls[place]
+        for name, value in part.items():
+            if name == "function":
+                for key, text in (value or {}).items():
+                    if isinstance(text, str):
+                        call["function"][key] = (
+                            call["function"].get(key) or "") + text
+            elif name != "index" and value:
+                # Незнакомые поля сервис ждёт обратно как есть.
+                call[name] = value
 
 
 def _error_text(body):
@@ -262,6 +294,8 @@ class OpenAiEngine(Engine):
         self._transport = http
         self._tools = []
         self._handlers = {}
+        # Сколько мс заняло соединение для последнего ответа.
+        self.connect_ms = 0
 
     def open(self, model=None, **options):
         self.last_error = None
@@ -403,6 +437,25 @@ class OpenAiEngine(Engine):
         if self.retry_delay > 0:
             time.sleep(self.retry_delay)
 
+    def _run_calls(self, items, message):
+        """Выполнить вызовы инструментов и дописать ответы в `items`."""
+        items.append(message)
+        for call in message["tool_calls"]:
+            function = call.get("function") or {}
+            name = function.get("name")
+            try:
+                arguments = json.loads(function.get("arguments") or "{}")
+                result = self._handlers[name](**arguments)
+                if not isinstance(result, str):
+                    result = json.dumps(result, ensure_ascii=False)
+            except Exception as exc:
+                result = "Ошибка инструмента: {}".format(exc)
+            items.append({
+                "role": "tool",
+                "tool_call_id": call.get("id"),
+                "content": result,
+            })
+
     def complete(self, messages):
         """Список сообщений → текст ответа (или текст ошибки)."""
         self._require_opened()
@@ -443,68 +496,118 @@ class OpenAiEngine(Engine):
                 tool_rounds += 1
                 if tool_rounds > 4:
                     raise LlmError("OpenAI: слишком много вызовов инструментов")
-                items.append(message)
-                for call in calls:
-                    function = call.get("function") or {}
-                    name = function.get("name")
-                    try:
-                        arguments = json.loads(function.get("arguments") or "{}")
-                        result = self._handlers[name](**arguments)
-                        if not isinstance(result, str):
-                            result = json.dumps(result, ensure_ascii=False)
-                    except Exception as exc:
-                        result = "Ошибка инструмента: {}".format(exc)
-                    items.append({
-                        "role": "tool",
-                        "tool_call_id": call.get("id"),
-                        "content": result,
-                    })
+                self._run_calls(items, message)
                 body = json.dumps(self._payload(items)).encode("utf-8")
         except LlmError as exc:
             self.last_error = _failure(exc)
             return self.last_error
 
     def stream(self, messages):
-        """Список сообщений → куски текста (SSE) или текст ошибки."""
+        """Список сообщений → куски текста (SSE) или текст ошибки.
+
+        Инструменты вызываются по ходу: слова до вызова уже отданы.
+        """
         self._require_opened()
         self.last_error = None
+        self.connect_ms = 0
         if self._config_error:
             self.last_error = self._config_error
             yield self._config_error
             return
+        spoken = False
         response = None
         try:
             items = check_messages(messages)
-            payload = self._payload(items)
-            payload["stream"] = True
-            body = json.dumps(payload).encode("utf-8")
             headers = {
                 "Authorization": "Bearer " + self._api_key,
                 "Content-Type": "application/json",
                 "Accept": "text/event-stream",
             }
-            response = self._transport.start(
-                self.host, self.path, body, headers=headers,
-                timeout=self.timeout, secure=self.secure,
-                port=self.port)
-            if response.status != 200:
-                data = response.read_all(limit=MAX_ERROR_BYTES)
-                self._answer(response.status, data)
-            self.calls += 1
-            reader = sse.SseReader(response)
+            attempt = 0
+            tool_rounds = 0
             while True:
-                event = reader.read_event()
-                if event is None or event["done"]:
-                    break
-                piece = _delta(event["data"])
-                if piece:
-                    yield piece
+                payload = self._payload(items)
+                payload["stream"] = True
+                try:
+                    response = self._transport.start(
+                        self.host, self.path,
+                        json.dumps(payload).encode("utf-8"),
+                        headers=headers, timeout=self.timeout,
+                        secure=self.secure, port=self.port)
+                except LlmError as exc:
+                    if attempt >= self.retries or not _network_error(exc):
+                        raise
+                    attempt += 1
+                    self._pause()
+                    continue
+                if response.status >= 500 and attempt < self.retries:
+                    response.close()
+                    attempt += 1
+                    self._pause()
+                    continue
+                if not tool_rounds:
+                    self.connect_ms = getattr(response, "connect_ms", 0)
+                self.calls += 1
+                text = ""
+                calls = []
+                if (response.status != 200 or "json" in
+                        response.headers.get("content-type", "")):
+                    # Ошибка или сервис, который не умеет отвечать частями.
+                    message = self._answer(
+                        response.status, response.read_all())
+                    text, calls = message["content"], message["tool_calls"]
+                    if text:
+                        spoken = True
+                        yield text
+                else:
+                    reader = sse.SseReader(response)
+                    finish = None
+                    numbers = []
+                    try:
+                        while True:
+                            event = reader.read_event()
+                            if event is None or event["done"]:
+                                break
+                            delta, reason = _chunk(event["data"])
+                            finish = reason or finish
+                            _merge_calls(calls, numbers,
+                                         delta.get("tool_calls") or [])
+                            piece = delta.get("content")
+                            if isinstance(piece, str) and piece:
+                                text += piece
+                                spoken = spoken or bool(piece.strip())
+                                yield piece
+                        if event is None and finish is None:
+                            raise LlmError("ответ оборвался")
+                    except LlmError as exc:
+                        if (text or calls or attempt >= self.retries
+                                or str(exc).startswith("OpenAI:")):
+                            raise
+                        # Связь пропала раньше первого слова.
+                        response.close()
+                        attempt += 1
+                        self._pause()
+                        continue
+                    self.last_finish = finish
+                    if not calls and not spoken:
+                        raise LlmError(
+                            "OpenAI: пустой ответ (finish_reason={})".format(
+                                finish))
+                response.close()
+                if not calls:
+                    return
+                tool_rounds += 1
+                if tool_rounds > 4:
+                    raise LlmError(
+                        "OpenAI: слишком много вызовов инструментов")
+                if text:
+                    yield " "
+                self._run_calls(items, {
+                    "role": "assistant", "content": text,
+                    "tool_calls": calls})
         except LlmError as exc:
             self.last_error = _failure(exc)
-            yield self.last_error
+            yield " Ответ оборвался." if spoken else self.last_error
         finally:
             if response is not None:
-                try:
-                    response.close()
-                except Exception:
-                    pass
+                response.close()

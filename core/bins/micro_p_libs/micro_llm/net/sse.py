@@ -60,13 +60,21 @@ class SseReader:
             return b""
         return bytes(self._buffer[self._pos:])
 
+    def _border(self):
+        """Конец события: пустая строка после `\n` или `\r\n`."""
+        plain = self._buffer.find(b"\n\n", self._pos)
+        wide = self._buffer.find(b"\r\n\r\n", self._pos)
+        if wide >= 0 and (plain < 0 or wide < plain):
+            return wide, 4
+        return plain, 2
+
     def read_event(self):
         """Следующее событие или `None` в конце."""
         while True:
-            index = self._buffer.find(b"\n\n", self._pos)
+            index, size = self._border()
             if index >= 0:
                 raw = bytes(self._buffer[self._pos:index])
-                self._pos = index + 2
+                self._pos = index + size
                 if self._pos >= len(self._buffer):
                     self._buffer = bytearray()
                     self._pos = 0

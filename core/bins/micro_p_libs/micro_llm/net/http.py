@@ -11,6 +11,7 @@
 
 import socket
 import ssl
+import time
 
 from micro_llm.errors import LlmError
 
@@ -204,8 +205,23 @@ def _read_head(sock, limit):
         data.extend(chunk)
 
 
+def _now_ms():
+    ticks = getattr(time, "ticks_ms", None)
+    if ticks is not None:
+        return ticks()
+    return int(time.monotonic() * 1000)
+
+
+def _since(start):
+    diff = getattr(time, "ticks_diff", None)
+    return diff(_now_ms(), start) if diff is not None else _now_ms() - start
+
+
 class Response:
     """Тело ответа по частям: `read()` до `b""`."""
+
+    # Сколько мс ушло на соединение и TLS.
+    connect_ms = 0
 
     def __init__(self, sock, status, headers, rest=b""):
         self._sock = sock
@@ -258,8 +274,8 @@ class Response:
             if not self._fill():
                 raise LlmError("HTTP: обрыв chunked-ответа")
 
-    def _ensure(self):
-        while self._available() == 0 and not self._eof:
+    def _ensure(self, count=1):
+        while self._available() < count and not self._eof:
             if not self._fill():
                 break
 
@@ -286,7 +302,7 @@ class Response:
         data = self._take(count, self._chunk_left)
         self._chunk_left -= len(data)
         if self._chunk_left == 0:
-            self._ensure()
+            self._ensure(2)
             if self._available() < 2:
                 raise LlmError("HTTP: обрыв чанка")
             self._consume(2)
@@ -344,6 +360,7 @@ def start(host, path, body=b"", headers=None, timeout=DEFAULT_TIMEOUT,
     if port is None:
         port = DEFAULT_PORT if secure else 80
     request = build_request(host, path, body, headers, port, method)
+    started = _now_ms()
     sock = _connect(host, int(port), timeout)
     try:
         if secure:
@@ -353,6 +370,7 @@ def start(host, path, body=b"", headers=None, timeout=DEFAULT_TIMEOUT,
                 raise
             except Exception as exc:
                 raise LlmError("TLS: {}".format(exc))
+        connect_ms = _since(started)
         _send_all(sock, request)
         head, rest = _read_head(sock, limit)
         status, reply = _parse_head(head)
@@ -362,7 +380,9 @@ def start(host, path, body=b"", headers=None, timeout=DEFAULT_TIMEOUT,
         except Exception:
             pass
         raise
-    return Response(sock, status, reply, rest)
+    response = Response(sock, status, reply, rest)
+    response.connect_ms = connect_ms
+    return response
 
 
 def post(host, path, body=b"", headers=None, timeout=DEFAULT_TIMEOUT,
