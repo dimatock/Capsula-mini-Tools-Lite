@@ -64,6 +64,22 @@ def translit(text):
     return "".join(result)
 
 
+# Как распознавание пишет иностранные названия станций.
+_RESPELL = {
+    "лав": "love", "энерджи": "energy", "энерджай": "energy",
+    "релакс": "relax", "максимум": "maximum", "рекорд": "record",
+    "чил": "chill", "чилл": "chill", "лаунж": "lounge", "хаус": "house",
+    "дэнс": "dance", "данс": "dance",
+}
+
+
+def respell(text):
+    """Запрос с названиями латиницей; заменять нечего - пустая строка."""
+    words = normalize(text).split(" ")
+    result = [_RESPELL.get(word, word) for word in words]
+    return " ".join(result) if result != words else ""
+
+
 def _strip_brackets(text):
     result = []
     depth = 0
@@ -260,6 +276,11 @@ def _strip_frequency(text):
     return " ".join(
         token for index, token in enumerate(tokens)
         if not removed[index])
+
+
+def has_frequency(name):
+    """Есть ли в названии частота: так подписаны городские вещатели."""
+    return _strip_frequency(str(name)) != str(name)
 
 
 def speech_text(text, keep_dash=False):

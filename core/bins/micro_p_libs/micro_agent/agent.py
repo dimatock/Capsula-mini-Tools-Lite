@@ -9,7 +9,9 @@ import gc
 
 from micro_agent.commands import CommandContext, parse as parse_command
 from micro_agent.intent import (
-    normalize as normalize_text, only_words, strip_name)
+    is_question, normalize as normalize_text, only_words, strip_name)
+from micro_agent.radio_request import (
+    MAYBE, SURE, parse as parse_radio)
 from micro_agent.config import Config
 from micro_agent.core import events as ev
 from micro_agent.core.buttons import (
@@ -30,6 +32,7 @@ GC_THRESHOLD = 1024 * 1024
 ERROR_RECOVER_MS = 5000
 ERROR_TASK = "error-recovery"
 RADIO_PLAYING_TEXT = "Сейчас радио играет"
+RADIO_SILENT_TEXT = "Станция {} не отвечает"
 
 RADIO_EXCLUDE_PHRASES = (
     "исключи станцию",
@@ -49,8 +52,14 @@ RADIO_NEXT_WORDS = (
 )
 RADIO_RANDOM_PHRASES = (
     "любое", "любую", "случайное", "случайную", "рандомное",
-    "рандомную", "какое нибудь", "какоенибудь",
+    "рандомную", "какое нибудь", "какоенибудь", "какую нибудь",
+    "другое", "другую", "следующее", "следующую",
 )
+# Насколько станция должна совпасть, если «включи радио» не сказано.
+RADIO_NAMED_SCORE = 0.87
+RADIO_CLOSE_SCORE = 0.72
+RADIO_LIKELY_SCORE = 0.7
+RADIO_NAMED_LETTERS = 4
 RADIO_TRACK_PHRASES = (
     "какой трек играет",
     "какой трек играет сейчас",
@@ -114,17 +123,6 @@ def _is_track_phrase(value):
     return False
 
 
-def _radio_tail(text):
-    """Слова после «радио»; None, если слова «радио» нет."""
-    tokens = text.split()
-    if "радио" not in tokens:
-        return None
-    tokens.remove("радио")
-    if tokens and tokens[0] == "на":
-        tokens = tokens[1:]
-    return tokens
-
-
 def _clock_ms():
     try:
         import time
@@ -153,6 +151,22 @@ def _sleep_ms(value):
         sleep(max(0, int(value)) / 1000.0)
 
 
+def _is_named(choice, query, level):
+    """Назвали именно станцию: «включи Европу Плюс», но не «свет»."""
+    score = choice.get("score", 0.0)
+    if level == SURE:
+        return True
+    if len(query) < RADIO_NAMED_LETTERS or not choice.get("station"):
+        return False
+    if level != MAYBE:
+        return score >= RADIO_LIKELY_SCORE
+    if " " not in query:
+        return choice.get("match") == "exact"
+    if choice.get("whole"):
+        return score >= RADIO_NAMED_SCORE
+    return score >= RADIO_CLOSE_SCORE and choice.get("match") == "fuzzy"
+
+
 class Agent:
     """Оркестратор: модули → события → состояния → команды."""
 
@@ -172,6 +186,7 @@ class Agent:
         self._mute_return = "base"
         self._tts_paused = False
         self._radio_failures = 0
+        self._radio_wanted = None
         self._now_ms = 0
         self._closed = False
 
@@ -298,7 +313,6 @@ class Agent:
             return self._radio_info(radio)
         if radio is None:
             return None
-        words = value.split(" ")
         if _is_exclude_phrase(value):
             exclude = getattr(radio, "exclude_current", None)
             station = exclude() if callable(exclude) else None
@@ -323,47 +337,55 @@ class Agent:
             if not station:
                 return Event(ev.RADIO_STOPPED)
             return self._radio_announce(radio, station, "next")
-        if words[0] in ("включи", "поставь", "вруби", "запусти",
-                        "переключи"):
-            rest = " ".join(words[1:])
-            tail = _radio_tail(rest)
-            if tail is None:
-                return None
-            tail_text = " ".join(tail)
-            if tail_text in RADIO_RANDOM_PHRASES:
-                station = radio.pick_random()
-                if not station:
-                    return self._radio_not_found(tail_text)
-                return self._radio_announce(radio, station, "random")
-            if not tail:
-                station = radio.pick_last()
-                if station:
-                    status = self._radio_status(radio)
-                    if (status.get("url") == station.get("url")
-                            and status.get("state") in (
-                                "playing", "ready", "opening",
-                                "buffering")):
-                        return Event(ev.COMMAND_EXECUTED,
-                                     mode=STATE_MEDIA, ack=None)
-                    return self._radio_announce(radio, station, "last")
-                station = radio.pick_first()
-                if not station:
-                    return self._radio_not_found("")
-                return self._radio_announce(radio, station, "first")
-            choice = radio.pick(tail_text)
-            station = choice.get("station")
+        request = None if is_question(value) else parse_radio(value)
+        if request is None:
+            return None
+        query = request["query"]
+        if request["level"] == SURE and (
+                query in RADIO_RANDOM_PHRASES
+                or (request["change"] and not query)):
+            station = radio.pick_random()
             if not station:
-                return self._radio_not_found(tail_text)
-            if station.get("excluded"):
-                print("RADIO excluded", station.get("name") or "-")
-                return Event(ev.RADIO_INFO,
-                             text=radio_excluded_text(
-                                 station.get("name") or ""),
-                             station=station.get("name"), playing=False)
-            if choice.get("match") == "token":
-                return self._radio_announce(radio, station, "genre")
-            return self._radio_start(radio, station)
-        return None
+                return self._radio_not_found(query)
+            return self._radio_announce(radio, station, "random")
+        if not query:
+            station = radio.pick_last()
+            if station:
+                status = self._radio_status(radio)
+                if (status.get("url") == station.get("url")
+                        and status.get("state") in (
+                            "playing", "ready", "opening",
+                            "buffering")):
+                    return Event(ev.COMMAND_EXECUTED,
+                                 mode=STATE_MEDIA, ack=None)
+                return self._radio_announce(radio, station, "last")
+            station = radio.pick_first()
+            if not station:
+                return self._radio_not_found("")
+            return self._radio_announce(radio, station, "first")
+        choice = radio.pick(request["queries"])
+        station = choice.get("station")
+        if not _is_named(choice, query, request["level"]):
+            return None
+        if not station:
+            return self._radio_not_found(query)
+        if station.get("excluded"):
+            print("RADIO excluded", station.get("name") or "-")
+            return Event(ev.RADIO_INFO,
+                         text=radio_excluded_text(
+                             station.get("name") or ""),
+                         station=station.get("name"), playing=False)
+        print("RADIO choice", station.get("name") or "-",
+              choice.get("match"), "{:.2f}".format(
+                  choice.get("score", 0.0)))
+        self._radio_wanted = {
+            "name": station.get("name") or query,
+            "url": station.get("url"),
+            "rest": list(choice.get("alternates") or ()),
+        }
+        if choice.get("match") == "token":
+            return self._radio_announce(radio, station, "genre")
+        return self._radio_start(radio, station)
 
     def _radio_announce(self, radio, station, reason,
                         excluded_name=None):
@@ -378,7 +400,7 @@ class Agent:
         except Exception as exc:
             print("RADIO prepare", type(exc).__name__, str(exc))
             return Event(ev.RADIO_FAILED, station=station.get("name"),
-                         error=str(exc))
+                         url=station.get("url"), error=str(exc))
         print("RADIO prepare", station.get("name") or "-", reason)
         data = {"station": station, "reason": reason}
         if excluded_name is not None:
@@ -395,12 +417,16 @@ class Agent:
         except Exception as exc:
             print("RADIO start", type(exc).__name__, str(exc))
             return Event(ev.RADIO_FAILED, station=station.get("name"),
-                         error=str(exc))
+                         url=station.get("url"), error=str(exc))
         return Event(ev.RADIO_PREPARING, station=station,
                      reason="direct")
 
     def _radio_event(self, event):
-        """Ошибка радио: выбрать следующую и подготовить без анонса."""
+        """Ошибка радио: выбрать замену и подготовить без анонса.
+
+        Станцию, которую назвали, заменяет только другой её поток, а не
+        случайная станция.
+        """
         kind = getattr(event, "kind", None)
         if kind == ev.RADIO_READY:
             print("RADIO ready", event.get("station") or "-")
@@ -408,6 +434,7 @@ class Agent:
         if kind == ev.RADIO_STARTED:
             print("RADIO playing", event.get("station") or "-")
             self._radio_failures = 0
+            self._radio_wanted = None
             return None
         if kind != ev.RADIO_FAILED:
             return None
@@ -416,18 +443,35 @@ class Agent:
         if event.get("service_lost"):
             return None
         radio = self.services.get("radio")
-        if radio is None or not getattr(radio, "auto_next", False):
+        if radio is None:
             return None
-        limit = getattr(radio, "max_failures", 3)
-        if self._radio_failures >= limit:
-            return Event(ev.RADIO_STOPPED)
-        self._radio_failures += 1
-        try:
-            station = radio.pick_random()
-        except Exception:
-            return Event(ev.RADIO_STOPPED)
-        if not station:
-            return Event(ev.RADIO_STOPPED)
+        wanted = self._radio_wanted
+        if wanted is not None and wanted["url"] != event.get("url"):
+            wanted = self._radio_wanted = None
+        if wanted is not None:
+            if not wanted["rest"]:
+                self._radio_wanted = None
+                self.post(Event(
+                    ev.RADIO_INFO, playing=False,
+                    text=RADIO_SILENT_TEXT.format(
+                        announce_name(wanted["name"])).replace("  ", " ")))
+                return None
+            station = wanted["rest"].pop(0)
+            wanted["url"] = station.get("url")
+            print("RADIO retry", station.get("name") or "-")
+        else:
+            if not getattr(radio, "auto_next", False):
+                return None
+            limit = getattr(radio, "max_failures", 3)
+            if self._radio_failures >= limit:
+                return Event(ev.RADIO_STOPPED)
+            self._radio_failures += 1
+            try:
+                station = radio.pick_random()
+            except Exception:
+                return Event(ev.RADIO_STOPPED)
+            if not station:
+                return Event(ev.RADIO_STOPPED)
         if not getattr(radio, "announce_auto", True):
             try:
                 radio.start(station)

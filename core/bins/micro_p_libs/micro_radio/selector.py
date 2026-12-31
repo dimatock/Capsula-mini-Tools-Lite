@@ -9,12 +9,16 @@ import random
 
 from micro_radio.quality import base_name
 from micro_radio.search import Search
+from micro_radio.text import (
+    has_frequency, normalize, respell, translit)
 
 CHOOSE_SCORE = 0.75
 MAYBE_SCORE = 0.45
 AMBIGUITY = 0.08
 RECENT_SKIP = 3
 HISTORY_MAX = 20
+# Сколько запасных потоков пробовать, если выбранный не открылся.
+ALTERNATES = 2
 
 
 def _same_family(first, second):
@@ -25,6 +29,15 @@ def _same_family(first, second):
             return True
     if keys_first and keys_second:
         return base_name(keys_first[0]) == base_name(keys_second[0])
+    return False
+
+
+def _whole(query, station):
+    """Название начинается с запроса, и слово не оборвано."""
+    for value in (query, translit(query)):
+        for key in station.get("keys") or ():
+            if value and (key == value or key.startswith(value + " ")):
+                return True
     return False
 
 
@@ -68,8 +81,58 @@ class Selector:
 
     # --- выбор по тексту --------------------------------------------
 
+    def _find(self, texts, limit):
+        """Лучший результат среди вариантов запроса: `(запрос, список)`.
+
+        Последний вариант - само название. Остальные точнее («радио
+        маяк»), но годятся, только если название совпало целиком.
+        """
+        texts = [texts] if isinstance(texts, str) else list(texts)
+        spelled = respell(texts[-1]) if texts else ""
+        exact = texts[:-1]
+        if spelled:
+            exact.append(spelled)
+        best = ("", [])
+        for text in exact:
+            results = self.search.search(text, limit=limit, close=False)
+            if not results or not _whole(normalize(text),
+                                         results[0]["station"]):
+                continue
+            if not best[1] or results[0]["score"] > best[1][0]["score"]:
+                best = (normalize(text), results)
+            if results[0]["match"] == "exact":
+                return best
+        if texts:
+            results = self.search.search(
+                texts[-1], limit=limit, close=not best[1])
+            if results and (not best[1] or results[0]["score"]
+                            > best[1][0]["score"]):
+                best = (normalize(texts[-1]), results)
+        return best
+
+    @staticmethod
+    def _same_request(query, best, item):
+        """Другой поток того же, что просили, а не похожее название.
+
+        «Радио Шоколад Нижний Новгород 96.4 FM» - то же «Радио Шоколад»,
+        а «DFM Deep» - уже не DFM. По слову («джаз») подходит любая.
+        """
+        if item["station"].get("excluded"):
+            return False
+        if _same_family(best["station"], item["station"]):
+            return True
+        if best["match"] == "token":
+            return item["match"] == "token"
+        return (_whole(query, item["station"])
+                and has_frequency(item["station"].get("name", "")))
+
     def choose(self, text, limit=10):
-        results = self.search.search(text, limit=limit)
+        """Выбрать станцию; `text` - запрос или его варианты.
+
+        `whole` - запрос совпал с началом названия по целым словам,
+        `alternates` - запасные потоки той же станции.
+        """
+        query, results = self._find(text, limit)
         if not results:
             return {
                 "station": None,
@@ -96,8 +159,14 @@ class Selector:
                     and not _same_family(
                         best["station"], second["station"])):
                 clarify = True
+        same = [item["station"] for item in results[1:]
+                if self._same_request(query, best, item)]
+        # Помеченную недоступной тоже пробуем: пометку снимает только
+        # успешный запуск, а ошибка могла быть разовой.
         return {
             "station": best["station"],
+            "whole": _whole(query, best["station"]),
+            "alternates": same[:ALTERNATES],
             "score": score,
             "match": best["match"],
             "candidates": candidates,

@@ -277,7 +277,12 @@ class Search:
             station.get("url", ""),
         )
 
-    def search(self, text, limit=10):
+    def search(self, text, limit=10, close=True):
+        """Станции по убыванию сходства.
+
+        Созвучные и похожие названия ищутся, только если точного нет:
+        это самая долгая часть. `close=False` отключает её совсем.
+        """
         query = normalize(text)
         if not query:
             return []
@@ -298,7 +303,7 @@ class Search:
                 "_quality": quality_score(station.get("name", "")),
             })
             seen.add(station.get("url"))
-        if not results:
+        if not results and close:
             for index, value in self._phonetic_search(query):
                 station = self.stations[index]
                 if station.get("url") in seen:
@@ -311,7 +316,12 @@ class Search:
                     "_quality": quality_score(station.get("name", "")),
                 })
                 seen.add(station.get("url"))
-        if len(results) < limit:
+        found = False
+        for item in results:
+            if item["score"] >= ALIAS_PREFIX_SCORE:
+                found = True
+                break
+        if close and not found and len(results) < limit:
             prefixes = []
             for value in (query, query_translit):
                 if len(value) >= 2 and value[:2] not in prefixes:

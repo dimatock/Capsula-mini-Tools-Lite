@@ -522,7 +522,10 @@ class RadioModule:
             self._playing = None
             events.append(Event(RADIO_STOPPED, station=station))
         self._suspended = bool(status.get("suspended"))
-        self._was_active = state not in (None, "idle", "unknown")
+        # Об ошибке уже сообщили: переход error → idle - не остановка,
+        # иначе RADIO_STOPPED оборвал бы речь помощника.
+        self._was_active = state not in (
+            None, "idle", "unknown", "error")
         return events
 
     # --- примитивы ---------------------------------------------------
