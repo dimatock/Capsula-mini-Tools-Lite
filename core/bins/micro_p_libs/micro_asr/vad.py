@@ -36,6 +36,9 @@ DEFAULT_THRESHOLD_DB = -45.0
 # Короче - промежуток между звуками, а не молчание.
 PAUSE_SECONDS = 0.2
 
+# На столько речь после постороннего звука должна быть громче фона.
+HUSH_MARGIN_DB = 6.0
+
 MIN_DB = -120.0
 
 FULL_SCALE = 32768.0
@@ -119,6 +122,27 @@ class SpeechDetector:
         self._speech_seconds = 0.0
         self._silence_run = 0.0
         self._loudest = MIN_DB
+        self._hush = MIN_DB     # самое громкое в текущей тишине
+        self._deadline = self.start_timeout
+        self._state = "waiting"
+        self._finished = False
+
+    def forget(self):
+        """Это был посторонний звук: снова ждать речь.
+
+        Срок прежний, но после звука дают обычную паузу `silence`.
+        """
+        self._deadline = min(
+            self.start_timeout + self.silence,
+            max(self._deadline,
+                self._elapsed + self.silence - self._silence_run))
+        if self._drop is not None:
+            # Фон после звука остаётся тишиной, а речь тише стука слышна.
+            self._loudest = min(
+                self._loudest, self._hush + self._drop + HUSH_MARGIN_DB)
+        self._speech_seconds = 0.0
+        self._silence_run = 0.0
+        self._hush = MIN_DB
         self._state = "waiting"
         self._finished = False
 
@@ -199,14 +223,16 @@ class SpeechDetector:
                 self._state = "speech"
                 self._speech_seconds += seconds
                 self._silence_run = 0.0
-            elif self._elapsed >= self.start_timeout:
+            elif self._elapsed >= self._deadline:
                 self._finished = True
         elif self._state == "speech":
             if level >= threshold:
                 self._speech_seconds += seconds
                 self._silence_run = 0.0
+                self._hush = MIN_DB
             else:
                 self._silence_run += seconds
+                self._hush = max(self._hush, level)
                 if self._silence_run >= self.silence:
                     self._state = "silence"
                     self._finished = True

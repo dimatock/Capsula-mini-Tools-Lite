@@ -18,7 +18,7 @@ from micro_asr.job import (
 from micro_asr.sources.base import Source
 from micro_asr.sources.file import FileSource
 from micro_asr.sources.memory import MemorySource
-from micro_asr.vad import SpeechDetector
+from micro_asr.vad import SpeechDetector, rms
 
 DEFAULT_SILENCE = 0.8
 DEFAULT_START_TIMEOUT = 5.0
@@ -35,6 +35,13 @@ PROMPT_SKIP_SECONDS = 0.2
 # короче `EARLY_SLACK` секунд готовый разбор не отменяет.
 EARLY_SECONDS = 0.3
 EARLY_SLACK = 0.07
+# Звук до имени разбирается отдельно, пока человек говорит. Режем в самом
+# тихом месте из этих секунд до ключевой фразы: имя должно остаться целым.
+CUT_FROM_SECONDS = 1.3
+CUT_TO_SECONDS = 0.85
+CUT_FRAME_SECONDS = 0.02
+# Короче отдельно разбирать незачем.
+CUT_LEAST_SECONDS = 0.5
 
 
 def _now_ms():
@@ -51,62 +58,140 @@ def _positive_number(value, name):
     return value
 
 
+def _quiet_cut(lead, rate):
+    """Где разрезать `lead`; 0 - не резать."""
+    first = len(lead) - 2 * int(CUT_FROM_SECONDS * rate)
+    last = len(lead) - 2 * int(CUT_TO_SECONDS * rate)
+    if len(lead) % 2 or first < 2 * int(CUT_LEAST_SECONDS * rate):
+        return 0
+    frame = 2 * int(CUT_FRAME_SECONDS * rate)
+    cut, best = 0, None
+    while first < last:
+        level = rms(lead[first:first + frame])
+        if best is None or level < best:
+            cut, best = first, level
+        first += frame
+    return cut
+
+
 class _Early:
     """Разбор уже сказанного, пока запись ещё идёт.
 
     Человек замолчал ненадолго - движок начинает работать. Если речь
     продолжилась, этот разбор не годится, и он начнётся заново.
+
+    `cut` - сколько байт в начале записи разобрать отдельно и сразу.
     """
 
-    def __init__(self, engine, quick, finished, trim):
+    def __init__(self, engine, quick, finished, trim, cut=0):
         self._engine = engine
         self._quick = quick
         self._finished = finished
         self._trim = trim
+        self._cut = cut
+        self._before = []       # слова из первых `cut` байт
+        self._skipped = 0.0     # с какой секунды начат этот разбор
         self._heard = 0.0       # сколько речи было в отданной записи
         self._running = False
+        self._opening = False   # разбираются первые `cut` байт
         self._done = None       # ответ `finished` для этого текста
         self.error = None
         self.text = None
+
+    def _fail(self, exc):
+        """Вся запись пойдёт обычным путём: запасному движку или снова
+        этому."""
+        self.error = exc
+        self._running = self._opening = False
+        self.text = None
+
+    def start(self, data):
+        """Отдать движку первые `cut` байт."""
+        if not self._cut:
+            return
+        try:
+            self._engine.begin(data[:self._cut])
+            self._opening = True
+        except AsrCancelled:
+            raise
+        except Exception as exc:
+            self._fail(exc)
+
+    def _join(self, text):
+        """Добавить к разобранному слова из начала записи."""
+        if not self._cut:
+            return text
+        words = list(self._before)
+        for start, end, word in self._engine.words:
+            words.append((start + self._skipped, end + self._skipped, word))
+        self._engine.words = words
+        return " ".join([word[2] for word in words])
+
+    def busy(self, detector):
+        """Замолчали, а ответа движка ещё нет."""
+        return (self.error is None and self.text is None
+                and detector.speech and detector.state == "silence"
+                and (self._running or self._opening))
+
+    def nothing(self):
+        """Это была не речь: разобранное не считается."""
+        self.text = None
+        self._heard = 0.0
+        try:
+            self._engine.prepare()
+        except AsrCancelled:
+            raise
+        except Exception as exc:
+            self._fail(exc)
 
     def _same(self, detector):
         return detector.speech_seconds - self._heard <= EARLY_SLACK
 
     def step(self, detector, data):
-        """`True` - фраза закончена и разобрана, запись не нужна."""
+        """`True` - фраза закончена и разобрана, запись не нужна.
+
+        `None` - вопроса в ней нет, это был посторонний звук.
+        """
         if self.error is not None:
             return False
         try:
-            if self._running:
+            if self._opening:
+                if self._engine.poll() is not None:
+                    self._opening = False
+                    self._before = list(self._engine.words)
+                    self._engine.prepare()
+            elif self._running:
                 text = self._engine.poll()
                 if text is not None:
                     self._running = False
                     if self._same(detector):
-                        self.text = text
+                        self.text = self._join(text)
                         self._done = None
                     else:
                         self._engine.prepare()
             if self.text is not None and not self._same(detector):
                 self.text = None
                 self._engine.prepare()
-            if (self.text is None and not self._running and detector.speech
+            if (self.text is None and not self._running
+                    and not self._opening and detector.speech
                     and detector.quiet >= EARLY_SECONDS):
-                self._engine.begin(self._trim(bytes(data))[0])
+                pcm, _, self._skipped = self._trim(
+                    bytes(data[self._cut:]), self._cut)
+                self._engine.begin(pcm)
                 self._running = True
                 self._heard = detector.speech_seconds
         except AsrCancelled:
             raise
         except Exception as exc:
-            # Вся запись пойдёт обычным путём: запасному движку или снова
-            # этому.
-            self.error = exc
-            self._running = False
-            self.text = None
+            self._fail(exc)
             return False
         if self.text is None or detector.quiet < self._quick:
             return False
         if self._done is None:
-            self._done = bool(self._finished(self.text))
+            done = self._finished(self.text) if self.text else None
+            if done is None:
+                return None
+            self._done = bool(done)
         return self._done
 
     def finish(self, detector):
@@ -116,7 +201,7 @@ class _Early:
         if self._running:
             self._running = False
             try:
-                self.text = self._engine.wait()
+                self.text = self._join(self._engine.wait())
             except AsrCancelled:
                 raise
             except Exception as exc:
@@ -350,6 +435,7 @@ class ASR:
             min_speech=min_speech,
             threshold_db=threshold_db, drop_db=drop_db)
         data = bytearray(lead)
+        ended = None
         second = self.config.sample_rate * 2
         skip = 0
         while True:
@@ -363,7 +449,12 @@ class ASR:
                 skip = int(PROMPT_SKIP_SECONDS * second)
                 detector.reset()
             if detector.finished:
-                break
+                if ended is None:
+                    ended = _now_ms()
+                # Ответ движка может оказаться пустым: тогда вопрос ещё
+                # впереди, и микрофон закрывать рано.
+                if self._early is None or not self._early.busy(detector):
+                    break
             chunk = mic.read(MIC_CHUNK_BYTES)
             if not chunk:
                 detector.finish()
@@ -373,11 +464,17 @@ class ASR:
                 skip -= len(chunk)
             else:
                 detector.feed(chunk)
-            if self._early is not None and self._early.step(detector, data):
-                break
+            if self._early is not None:
+                done = self._early.step(detector, data)
+                if done:
+                    break
+                if done is None:
+                    self._early.nothing()
+                    detector.forget()
+                    ended = None
             self._check_cancel(cancel)
         self.quiet_seconds = detector.quiet
-        self.ended_ms = _now_ms()
+        self.ended_ms = _now_ms() if ended is None else ended
         if self._early is not None and detector.speech:
             self._early_text = self._early.finish(detector)
         return bytes(data), detector.speech
@@ -455,7 +552,8 @@ class ASR:
 
         `finished(text)` решает по уже разобранным словам, закончена ли
         мысль: тогда хватает `quick` секунд тишины вместо
-        `until_silence`. Работает с движком, который умеет разбирать в
+        `until_silence`. Ответ `None` - вопроса в словах нет: запись
+        ждёт его дальше, пока не выйдет `start_timeout`. Работает с движком, который умеет разбирать в
         фоне. В этот момент `words()` и `lead_seconds` уже относятся к
         этим словам.
 
@@ -473,26 +571,41 @@ class ASR:
         if engine is None or not engine.capabilities().get("words"):
             lead = lead[-short:]
         limit = engine.max_seconds() if engine is not None else max_seconds
+        early = (engine is not None and quick and finished is not None
+                 and seconds is None
+                 and engine.capabilities().get("background"))
+        cut = 0
+        if early and engine.capabilities().get("keep"):
+            # Без `keep` второй разбор стоил бы ещё одной загрузки модели.
+            cut = _quiet_cut(lead, self.config.sample_rate)
         if self._fallback is None:
-            max_seconds = min(
-                max_seconds, limit - min(len(lead), short) / float(second))
+            least = max(len(lead) - cut, short) if cut else min(
+                len(lead), short)
+            max_seconds = min(max_seconds, limit - least / float(second))
 
-        def trim(pcm):
-            """Длинному вопросу - меньше звука до него."""
-            extra = min(len(pcm) - int(limit * second), len(lead) - short)
+        def trim(pcm, start=0):
+            """Длинному вопросу - меньше звука до него.
+
+            `pcm` начинается с байта `start` всей записи. Ответ: звук,
+            сколько в нём байт `lead` и сколько секунд пропущено.
+            """
+            ahead = len(lead) - start
+            extra = min(len(pcm) - int(limit * second), ahead - short)
             extra = max(0, extra + extra % 2)
-            kept = len(lead) - extra
-            self.lead_seconds = kept / float(second)
-            return pcm[extra:] if extra else pcm, kept
+            kept = ahead - extra
+            self.lead_seconds = (
+                len(lead) if start else kept) / float(second)
+            return (pcm[extra:] if extra else pcm, kept,
+                    (start + extra) / float(second))
 
         self.quiet_seconds = 0.0
         self._early_text = None
         self._early = None
         if engine is not None:
             engine.cancel = cancel
-            if (quick and finished is not None and seconds is None
-                    and engine.capabilities().get("background")):
-                self._early = _Early(engine, quick, finished, trim)
+            if early:
+                self._early = _Early(engine, quick, finished, trim, cut)
+                self._early.start(lead)
         try:
             job, pcm = self._capture(
                 seconds, until_silence, max_seconds, start_timeout,
@@ -509,7 +622,7 @@ class ASR:
             job.engine = self._engine.name
             job.mark_done(self._early_text, speech=True)
             return self._early_text
-        pcm, kept = trim(pcm)
+        pcm, kept, _ = trim(pcm)
         if self._engine is not None:
             self._engine.cancel = cancel
         try:

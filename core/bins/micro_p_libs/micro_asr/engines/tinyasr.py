@@ -107,6 +107,7 @@ class TinyAsrEngine(Engine):
         self._task = None
         self._started = None    # когда отдали запись, на которую нет ответа
         self._limit = 0
+        self._keep = False
 
     def open(self, language=None, sample_rate=RATE, program=PROGRAM,
              model=MODEL, vad=VAD, threads=DEFAULT_THREADS,
@@ -131,7 +132,7 @@ class TinyAsrEngine(Engine):
 
     def capabilities(self):
         return {"stream": False, "languages": False, "words": True,
-                "background": True}
+                "background": True, "keep": self._keep}
 
     def format(self):
         return AudioFormat(RATE)
