@@ -291,6 +291,7 @@ esac
         self.assertEqual(process.returncode, 1)
         self.assertIn("capsulactl login", output)
 
+    @unittest.skipUnless(shutil.which("setsid"), "на Mac нет setsid")
     def test_restart_survives_lost_connection(self):
         init = self.home / "init"
         init.mkdir()
