@@ -1,0 +1,197 @@
+WW threshold 0.9 window 3 cooldown 1000 music_mic speex music_threshold 0.5 music_window 8 confirm_model /home/microp/micro_ww/models/20261228135801_Морти.json confirm_threshold 0.95 confirm_mode any confirm_floor 0.1
+ASR tinyasr threshold -55.0 min_speech 0.13 silence 1.5 quick 0.6 preroll 5.0 fallback yandexv1
+VOLUME restore 50
+KEYS combo_hold 750
+LLM kimi-k3.2-flash stream True ttl 600 с
+RADIO 2252 /home/radio.txt
+DIALOG on
+AGE limit 120
+READY
+WAKE 0.90 level -33 confirm 0.44
+ASR lead 5000 gap 3
+ASR took load 1509 decode 675 wait 688
+ASR: который час?
+ASR text 12
+SPEAK 16
+TURN quiet 1000 asr 8 llm 1939 net 359 first 1934 tts 868 total 3847
+DIALOG ask
+ASR took load 1509 decode 596 wait 629
+ASR: Который час?
+ASR text 12
+SPEAK 16
+TURN quiet 900 asr 2 llm 1796 net 324 first 1664 tts 595 total 3346
+DIALOG ask
+ASR took load 1509 decode 552 wait 562
+ASR empty: speech False bytes 160640 duration 5.02
+ASR empty
+DIALOG end
+WAKE 0.99 level -37 confirm 0.63
+ASR lead 5000 gap 1
+ASR took load 1509 decode 709 wait 726
+ASR: который час?
+ASR text 12
+ASR heard 18
+SPEAK 16
+TURN quiet 1080 asr 48 llm 1766 net 294 first 1740 tts 477 total 3404
+DIALOG ask
+ASR took load 1509 decode 546 wait 569
+ASR empty: speech False bytes 160640 duration 5.02
+ASR empty
+DIALOG end
+WAKE 0.98 level -33 confirm 0.64
+ASR lead 2600 gap 1
+ASR took load 1509 decode 787 wait 818
+ASR: расскажи про Луну.
+ASR text 18
+SPEAK 34
+TURN quiet 1120 asr 12 llm 2091 net 272 first 2082 tts 817 total 4094
+REPLY phrases 4 gap 1639
+DIALOG ask
+ASR took load 1509 decode 788 wait 802
+ASR empty: speech False bytes 200320 duration 6.26
+ASR empty
+DIALOG end
+WAKE 0.86 level -33 confirm 0.98
+ASR lead 5000 gap 1
+ASR took load 1509 decode 694 wait 698
+ASR: расскажи про Луну.
+ASR text 18
+ASR heard 25
+SPEAK 54
+TURN quiet 1020 asr 15 llm 2505 net 301 first 2494 tts 980 total 4554
+ASR took load 1509 decode 577 wait 598
+ASR: Морти как устроена рада
+ASR text 23
+SPEAK 12
+TURN quiet 900 asr 1 llm 3230 net 306 first 3214 tts 508 total 4673
+WAKE 0.94 level -36 confirm 0.76
+ASR lead 5000 gap 1
+ASR took load 1509 decode 766 wait 790
+ASR: какая завтра погода?
+ASR text 20
+SPEAK 43
+TURN quiet 1080 asr 12 llm 2070 net 461 first 1952 tts 948 total 4144
+DIALOG ask
+ASR took load 1509 decode 716 wait 750
+ASR: А послезавтра
+ASR text 13
+SPEAK 40
+TURN quiet 1040 asr 2 llm 2530 net 446 first 2510 tts 777 total 4405
+DIALOG ask
+ASR took load 1509 decode 586 wait 599
+ASR: Ничего.
+ASR text 7
+CANCEL voice
+DIALOG end
+WAKE 0.91 level -34 confirm 0.50
+ASR lead 2640 gap 2
+ASR took load 1509 decode 824 wait 838
+ASR: посоветуй фильм на вечер.
+ASR text 25
+SPEAK 49
+TURN quiet 1140 asr 13 llm 5399 net 373 first 5389 tts 817 total 7405
+REPLY phrases 3 gap 1002
+DIALOG ask
+ASR took load 1509 decode 575 wait 590
+ASR: Ничего.
+ASR text 7
+CANCEL voice
+DIALOG end
+WAKE 0.95 level -36 confirm 0.47
+ASR lead 2460 gap 0
+ASR took load 1509 decode 1005 wait 1029
+ASR: какая погода в Казани?
+ASR text 22
+SPEAK 59
+TURN quiet 1320 asr 12 llm 5152 net 334 first 4910 tts 1092 total 7610
+REPLY phrases 3 gap 1123
+DIALOG ask
+ASR cancel
+DIALOG end
+WAKE 0.98 level -34 confirm 0.53
+ASR lead 3000 gap 1
+ASR took load 1509 decode 780 wait 799
+ASR: какая погода в
+ASR text 14
+SPEAK 15
+TURN quiet 1500 asr 11 llm 2056 net 268 first 1998 tts 531 total 4152
+DIALOG ask
+ASR cancel
+DIALOG end
+WAKE 0.99 level -31 confirm 0.62
+ASR lead 5000 gap 1
+ASR took load 1509 decode 910 wait 928
+ASR: как дела?
+ASR text 9
+SPEAK 19
+TURN quiet 1240 asr 8 llm 1958 net 320 first 1822 tts 614 total 3851
+REPLY phrases 2 gap 485
+DIALOG ask
+ASR cancel
+DIALOG end
+WAKE 0.93 level -35 confirm 0.37
+ASR lead 5000 gap 3
+ASR took load 1509 decode 943 wait 959
+ASR: который час
+ASR text 11
+SPEAK 17
+TURN quiet 1300 asr 8 llm 2041 net 307 first 2020 tts 617 total 4000
+DIALOG ask
+ASR cancel
+DIALOG end
+WAKE 0.95 level -35 confirm 0.33
+ASR lead 5000 gap 1
+ASR took load 1509 decode 908 wait 949
+ASR: расскажи про Луну.
+ASR text 18
+ASR heard 25
+SPEAK 47
+TURN quiet 780 asr 14 llm 2108 net 273 first 2099 tts 871 total 3806
+ASR took load 1509 decode 644 wait 669
+ASR: Который час
+ASR text 11
+SPEAK 29
+TURN quiet 960 asr 2 llm 3131 net 266 first 3113 tts 761 total 4907
+DIALOG ask
+ASR cancel
+DIALOG end
+WW blocked 0.00 level -43 confirm 0.98
+WAKE 0.98 level -35 confirm 0.09
+ASR lead 5000 gap 1
+ASR took load 1509 decode 738 wait 759
+ASR: который час?
+ASR text 12
+SPEAK 29
+TURN quiet 1060 asr 12 llm 1873 net 279 first 1845 tts 729 total 3706
+DIALOG ask
+ASR took load 1509 decode 586 wait 608
+ASR: Который час.
+ASR text 12
+SPEAK 22
+TURN quiet 900 asr 2 llm 1783 net 273 first 1768 tts 627 total 3345
+DIALOG ask
+ASR cancel
+DIALOG end
+WAKE 0.18 level -37 confirm 0.99
+ASR lead 2400 gap 1
+ASR took load 1509 decode 833 wait 879
+ASR: как устроена радуга
+ASR text 19
+SPEAK 17
+TURN quiet 1180 asr 10 llm 3649 net 261 first 3642 tts 558 total 5428
+ASR cancel
+WAKE 0.99 level -40 confirm 0.05
+ASR lead 3960 gap 1
+ASR took load 1509 decode 762 wait 796
+ASR: включи мою волну.
+ASR text 17
+WAVE play TYRNU - Ютуб 2017
+WW mic speex
+RADIO playing TYRNU - Ютуб 2017
+WAKE 0.59 level -8 confirm 0.73
+ASR lead 4500 gap 229
+ASR took load 1509 decode 964 wait 982
+ASR: стоп.
+ASR text 5
+STOP all
+WW mic mono
