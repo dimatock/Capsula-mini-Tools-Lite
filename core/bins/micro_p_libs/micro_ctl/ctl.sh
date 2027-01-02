@@ -1,9 +1,11 @@
 #!/bin/sh
 # Команды capsulactl на колонке. Вызывает их capsulactl с компьютера
-# по SSH или ADB. В BusyBox колонки нет sed, awk и timeout.
+# по SSH или ADB. В BusyBox колонки нет sed, awk, timeout и setsid.
 ROOT=${CAPSULA_ROOT:-/home/microp}
 INIT=${CAPSULA_INIT:-/etc/init.d}
+TMP=${CAPSULA_TMP:-/tmp}
 SERVER=$ROOT/micro_ctl/server.py
+SERVER_ERRORS=$TMP/micro_ctl.err
 # speex - один канал, из которого вычтен звук самой колонки.
 SOURCE=speex
 
@@ -64,10 +66,12 @@ server_stop() {
 server_start() {
     server_stop
     export MICROPYPATH="$ROOT:/usr/lib/micropython:.frozen"
-    # При нехватке памяти помощник важнее сервера установки.
-    (echo 500 >/proc/self/oom_score_adj
-     exec setsid micropython -X heapsize=512K "$SERVER") \
-        </dev/null >/dev/null 2>&1 &
+    # Сервер должен пережить конец сеанса. При нехватке памяти помощник
+    # важнее него.
+    (trap '' HUP INT
+     echo 500 2>/dev/null >/proc/self/oom_score_adj
+     exec micropython -X heapsize=512K "$SERVER") \
+        </dev/null >/dev/null 2>"$SERVER_ERRORS" &
 }
 
 status() {
@@ -84,6 +88,7 @@ status() {
         echo "сервер установки: работает"
     else
         echo "сервер установки: не работает"
+        tail -n 1 "$SERVER_ERRORS" 2>/dev/null
     fi
     for FILE in "$ROOT"/micro_*/__init__.py; do
         VERSION=$(grep '^__version__' "$FILE" | cut -d'"' -f2)
@@ -143,9 +148,11 @@ restart() {
     SCRIPT=$(init_script "$1") || usage
     echo "Перезапускаю $1"
     # Обрыв связи не должен застать службу остановленной, поэтому скрипт
-    # не зависит от нас и пишет в файл.
-    OUT=/tmp/micro_ctl_restart.$$
-    setsid sh "$SCRIPT" restart </dev/null >"$OUT" 2>&1
+    # не реагирует на конец сеанса и пишет в файл. TERM не трогать: им
+    # останавливают службу, а игнорирование перешло бы к ней.
+    OUT=$TMP/micro_ctl_restart.$$
+    (trap '' HUP INT
+     exec sh "$SCRIPT" restart) </dev/null >"$OUT" 2>&1
     CODE=$?
     cat "$OUT"
     rm -f "$OUT"

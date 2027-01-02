@@ -37,7 +37,7 @@
 | `micro_memory` | - | долговременная память помощника через REST API memd |
 | `micro_weather` | - | погода для LLM через Open-Meteo |
 | [`micro_server`](micro_server/README.md) | 0.1.0 | веб-страница состояния и JSON `/api/status` на `:8080` |
-| [`micro_ctl`](micro_ctl/README.md) | 0.1.0 | команда `capsulactl` для Mac и Linux, сервер её установки на `:8090` |
+| [`micro_ctl`](micro_ctl/README.md) | 0.1.1 | команда `capsulactl` для Mac и Linux, сервер её установки на `:8090` |
 
 ## Что где применяется
 

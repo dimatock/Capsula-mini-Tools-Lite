@@ -100,6 +100,8 @@ Three supervised processes, started by `core/bins/S97micro_player.sh`, `S98micro
 
 **Keep it running on both interpreters.** Host tests import this code under CPython, so import `micro_hal` and `ffi` lazily and keep dependencies injectable. Host tests do not catch MicroPython differences: `str.lower()` ignores Cyrillic (use `intent.normalize`), `strip("—")` with non-ASCII characters cuts single bytes and corrupts Cyrillic words, `del` on a bytearray slice fails, `os.getpid` and `os.environ` are missing, UDP bind needs an address from `getaddrinfo`. The `.so` files are prebuilt; their C sources are not in this repo.
 
+Shell code for the speaker has BusyBox 1.35 without `setsid`, `sed`, `awk` and `timeout`. Background processes ignore the end of a session with `trap '' HUP INT`; never ignore `TERM`, the supervisors stop services with it.
+
 **When changing a package:**
 
 1. The `mplibs` patch ships every file in this tree except `SHA256SUMS` and bytecode, so leave no stray files.

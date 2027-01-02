@@ -6,4 +6,4 @@
 - `web/` - то, что скачивает компьютер: `install.sh` и `capsulactl`.
 """
 
-__version__ = "0.1.0"
+__version__ = "0.1.1"

@@ -291,23 +291,65 @@ esac
         self.assertEqual(process.returncode, 1)
         self.assertIn("capsulactl login", output)
 
-    @unittest.skipUnless(shutil.which("setsid"), "на Mac нет setsid")
+    def speaker(self, *args):
+        """Запустить ctl.sh только с командами, которые есть на колонке."""
+        tools = self.home / "speaker"
+        if not tools.exists():
+            tools.mkdir()
+            for name in ("cat", "cut", "grep", "head", "ls", "pgrep", "rm",
+                         "sh", "sleep", "tail", "uptime"):
+                (tools / name).symlink_to(shutil.which(name))
+        return subprocess.Popen(
+            ["sh", str(CTL / "ctl.sh")] + list(args),
+            env={"PATH": "{}:{}".format(self.bin, tools),
+                 "HOME": str(self.home), "CAPSULA_ROOT": str(self.home),
+                 "CAPSULA_INIT": str(self.home / "init"),
+                 "CAPSULA_TMP": str(self.home)},
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT, text=True, encoding="utf-8",
+            start_new_session=True)
+
+    def test_server_outlives_session(self):
+        self.stub("micropython", 'echo >"$HOME/serving"\n'
+                                 'while :; do sleep 0.1; done\n')
+        process = self.speaker("server", "start")
+        self.addCleanup(lambda: self.speaker("server", "stop").communicate())
+        self.assertEqual(process.communicate(timeout=10)[0], "")
+        self.wait_for("serving")
+        for number in (signal.SIGHUP, signal.SIGINT):
+            os.killpg(process.pid, number)
+        time.sleep(0.3)
+        self.assertIn("сервер установки: работает",
+                      self.speaker("status").communicate(timeout=10)[0])
+        self.speaker("server", "stop").communicate(timeout=10)
+        self.assertIn("сервер установки: не работает",
+                      self.speaker("status").communicate(timeout=10)[0])
+
+    def test_status_shows_why_server_failed(self):
+        self.stub("micropython", 'echo "OSError: 98" >&2; exit 1\n')
+        self.speaker("server", "start").communicate(timeout=10)
+        time.sleep(0.3)
+        self.assertIn("сервер установки: не работает\nOSError: 98\n",
+                      self.speaker("status").communicate(timeout=10)[0])
+
     def test_restart_survives_lost_connection(self):
         init = self.home / "init"
         init.mkdir()
         (init / "S99micro_agent.sh").write_text(
-            'echo stop; sleep 1; echo start; echo >"$HOME/started"\n',
-            encoding="utf-8")
-        process = subprocess.Popen(
-            ["sh", str(CTL / "ctl.sh"), "restart", "agent"],
-            env=dict(self.env, CAPSULA_INIT=str(init)),
-            stdout=subprocess.PIPE, start_new_session=True)
+            'echo stop; sleep 1; echo start; echo >"$HOME/started"\n'
+            'trap "echo >\\"$HOME/terminated\\"; exit" TERM\n'
+            'while :; do sleep 0.1; done\n', encoding="utf-8")
+        process = self.speaker("restart", "agent")
         process.stdout.readline()
         process.stdout.close()
         time.sleep(0.2)
         os.killpg(process.pid, signal.SIGHUP)
-        process.wait(5)
         self.wait_for("started")
+        time.sleep(0.2)
+        # Остановка службы через TERM должна работать и после этого.
+        os.killpg(process.pid, signal.SIGTERM)
+        self.wait_for("terminated")
+        process.wait(5)
 
     def test_log_follows_new_file(self):
         logs = self.home / "logs"

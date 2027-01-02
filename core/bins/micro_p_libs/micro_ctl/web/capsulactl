@@ -3,7 +3,7 @@
 # Работает и в bash 3.2, который стоит на Mac.
 set -u
 
-VERSION=0.1.0
+VERSION=0.1.1
 PORT=8090
 SSH_PORT=2222
 CONFIG="${XDG_CONFIG_HOME:-$HOME/.config}/capsulactl"
