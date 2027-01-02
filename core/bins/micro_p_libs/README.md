@@ -1,6 +1,6 @@
 # micro_p_libs: библиотеки MicroPython для колонки
 
-Комплект из 11 библиотек для MicroPython на VK Капсуле Мини. Патч
+Комплект из 14 библиотек для MicroPython на VK Капсуле Мини. Патч
 `mplibs` кладёт их в `/home/microp`, после чего на колонке работают
 голосовой помощник, радио и плеер, дисплей и кольцо, управление
 железом.
@@ -16,6 +16,8 @@
 - **Дисплей и кольцо.** Часы, дата, смайлы, яркость, спектр музыки.
 - **Железо.** Дисплей, кольцо, кнопки, датчик света, микрофоны, звук,
   Bluetooth и Wi-Fi.
+- **Управление с компьютера.** Команда `capsulactl`: колонка как
+  микрофон, состояние, журналы.
 - **Портал.** Небольшая веб-страница состояния и JSON `/api/status`.
 
 ## Состав
@@ -31,8 +33,11 @@
 | [`micro_radio`](micro_radio/README.md) | 0.9.4 | каталог станций, поиск, выбор, исключение и недоступность станций |
 | [`micro_player`](micro_player/README.md) | 0.18.0 | отдельный процесс плеера: потоки по URL, файлы, HLS, метаданные трека |
 | [`micro_yawave`](micro_yawave/README.md) | 0.1.1 | «Моя волна» Яндекс Музыки: очередь треков, ссылки и вход в аккаунт |
-| [`micro_agent`](micro_agent/README.md) | 0.1.68 | помощник: связывает ключевое слово, вопрос, ответ, радио, кнопки и настройки |
+| [`micro_agent`](micro_agent/README.md) | 0.1.69 | помощник: связывает ключевое слово, вопрос, ответ, радио, кнопки и настройки |
+| `micro_memory` | - | долговременная память помощника через REST API memd |
+| `micro_weather` | - | погода для LLM через Open-Meteo |
 | [`micro_server`](micro_server/README.md) | 0.1.0 | веб-страница состояния и JSON `/api/status` на `:8080` |
+| [`micro_ctl`](micro_ctl/README.md) | 0.1.0 | команда `capsulactl` для Mac и Linux, сервер её установки на `:8090` |
 
 ## Что где применяется
 
@@ -89,6 +94,9 @@
 - `127.0.0.1:8766` (UDP) - дисплей и кольцо;
 - `127.0.0.1:8767` (UDP) - плеер.
 
+Наружу агент открывает `:8090` (TCP): оттуда компьютер скачивает
+`capsulactl`.
+
 ## Настройки и файлы в `/home`
 
 - `/home/.env` - ключи `YANDEX_API`, `OAI_LLM_API`, `OAI_LLM_URL`,
@@ -125,6 +133,9 @@
 /home/microp/micro_radio/        пакет
 /home/microp/micro_player/       пакет + bins
 /home/microp/micro_yawave/       пакет
+/home/microp/micro_ctl/          сервер установки + capsulactl
+/home/microp/micro_memory/       пакет
+/home/microp/micro_weather/      пакет
 ```
 
 `/home/microp` уже входит в `MICROPYPATH`: переменная задаётся в
@@ -138,7 +149,7 @@
 ```sh
 tar -cf - micro_hal micro_tts micro_asr micro_server micro_ww \
     micro_ui micro_agent micro_llm micro_radio micro_player \
-    micro_yawave \
+    micro_yawave micro_ctl micro_memory micro_weather \
     | ssh capsula@IP 'cd /home/microp && tar -xf - --overwrite'
 ```
 
@@ -150,7 +161,8 @@ ssh capsula@IP \
      /home/microp/micro_asr /home/microp/micro_server /home/microp/micro_ww \
      /home/microp/micro_ui /home/microp/micro_agent /home/microp/micro_llm \
      /home/microp/micro_radio /home/microp/micro_player \
-     /home/microp/micro_yawave'
+     /home/microp/micro_yawave /home/microp/micro_ctl \
+     /home/microp/micro_memory /home/microp/micro_weather'
 ```
 
 ## Технические подробности

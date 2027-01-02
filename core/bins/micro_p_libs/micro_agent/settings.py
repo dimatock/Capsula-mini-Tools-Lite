@@ -1,7 +1,7 @@
 """Настройки агента в `/home/a_settings.ini`.
 
 Формат - простой INI: секции `[agent]`, `[network]`, `[server]`,
-`[ui]`, `[ww]`, `[llm]`, `[asr]`, `[tts]`, `[keys]`, `[audio]`.
+`[ctl]`, `[ui]`, `[ww]`, `[llm]`, `[asr]`, `[tts]`, `[keys]`, `[audio]`.
 Неизвестные секции и ключи сохраняются. Запись атомарная: временный
 файл рядом, затем rename.
 """
@@ -28,6 +28,9 @@ DEFAULTS = {
     "server": {
         "host": "0.0.0.0",
         "port": "8080",
+    },
+    "ctl": {
+        "enabled": "true",
     },
     "ui": {
         "host": "127.0.0.1",
@@ -136,7 +139,7 @@ DEFAULTS = {
     },
 }
 
-SECTION_ORDER = ("agent", "network", "server", "ui", "ww", "llm",
+SECTION_ORDER = ("agent", "network", "server", "ctl", "ui", "ww", "llm",
                  "memory", "weather", "asr", "tts", "player", "radio",
                  "yawave", "keys", "audio")
 
@@ -208,6 +211,7 @@ BOOL_KEYS = (
     ("radio", "announce"),
     ("radio", "announce_auto"),
     ("yawave", "enabled"),
+    ("ctl", "enabled"),
     ("player", "enabled"),
 )
 CHOICES = {

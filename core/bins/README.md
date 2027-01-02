@@ -31,6 +31,7 @@
 | `micro_p_libs/micro_radio/` | радио: каталог и выбор станций | 80K | см. `SHA256SUMS` |
 | `micro_p_libs/micro_player/` | плеер: пакет, `bins/` (5 `.so`), `metadata/` | 1041K | см. `SHA256SUMS` |
 | `micro_p_libs/micro_yawave/` | «Моя волна» Яндекс Музыки: очередь, ссылки, вход | 25K | см. `SHA256SUMS` |
+| `micro_p_libs/micro_ctl/` | `capsulactl` для компьютера и сервер его установки | 24K | см. `SHA256SUMS` |
 
 Дефолтная куча GC у `micropython` - 8 МБ: в исходнике правится
 `ports/unix/main.c` (`long heap_size = 8 * 1024 * 1024;`), запуск с

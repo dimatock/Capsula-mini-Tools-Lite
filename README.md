@@ -99,7 +99,7 @@ ADB на `IP:5555`.
 | Selfcheck (`slfchk`) | отключает автозапуск Selfcheck, файл остаётся | `S98selfcheck.sh` → `x_S98selfcheck.sh.bak` |
 | Подключить `/home` (`home`) | подключает `/data/permanent/home` как `/home` | `S05home.sh` |
 | Micropython (`mpython`) | ставит MicroPython и профиль окружения | `usr/bin/micropython`, профиль `10-micropython.sh` |
-| MP Libs (`mplibs`) | ставит 10 библиотек MicroPython для колонки | `/home/microp/` |
+| MP Libs (`mplibs`) | ставит 14 библиотек MicroPython для колонки | `/home/microp/` |
 | Настр. MP агента (`agentcfg`) | кладёт [шаблоны настроек](core/bins/config/README.md): `.env`, `system.txt`, `a_settings.ini`, `radio.txt` | `/home/` (только если файлов нет) |
 | Старт MP агента (`agentboot`) | автозапуск плеера, дисплея и агента | `S97micro_player.sh`, `S98micro_ui.sh`, `S99micro_agent.sh` |
 | Hostapd (`hostapd`) | кладёт `hostapd` для точки доступа | `data/overlay/upper/usr/bin/hostapd` |
@@ -174,7 +174,7 @@ Enter; пункт `10` доступен. В строке каждого пунк
 
 ## MicroPython: библиотеки
 
-Патч `mplibs` кладёт десять пакетов в `/home/microp`. Они разделены
+Патч `mplibs` кладёт четырнадцать пакетов в `/home/microp`. Они разделены
 по назначению:
 
 - **Железо:** `micro_hal` - дисплей, кольцо, кнопки, датчик света,
@@ -200,10 +200,14 @@ Enter; пункт `10` доступен. В строке каждого пунк
   вопрос, ответ, радио, кнопки, настройки.
 - **Портал:** `micro_server` - веб-страница состояния и JSON
   `/api/status` на `:8080`.
+- **Управление с компьютера:** `micro_ctl` - команда `capsulactl` для Mac
+  и Linux: колонка как микрофон, состояние, журналы. Установка:
+  `curl -fsSL http://IP:8090/install.sh | bash`, подробнее -
+  [README](core/bins/micro_p_libs/micro_ctl/README.md).
 
 `micro_tts`, `micro_asr`, `micro_ww`, `micro_ui`, `micro_radio`,
-`micro_player`, `micro_yawave`, `micro_agent`, `micro_llm` и
-`micro_server` имеют свои README в папках пакетов.
+`micro_player`, `micro_yawave`, `micro_agent`, `micro_llm`,
+`micro_server` и `micro_ctl` имеют свои README в папках пакетов.
 
 `micropython` пересобран: куча GC 8 МБ по умолчанию (было 2 МБ),
 `-X heapsize=N` переопределяет.

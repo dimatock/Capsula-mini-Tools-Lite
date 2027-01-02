@@ -84,7 +84,7 @@ Three supervised processes, started by `core/bins/S97micro_player.sh`, `S98micro
 - `micro_ui`: display and ring, text datagrams on UDP `127.0.0.1:8766`.
 - `micro_player`: audio streams by URL, UDP `127.0.0.1:8767`; knows nothing about stations.
 
-`micro_hal` is the hardware layer: `lib_*` (logic) may import `hal_*` (devices), never the reverse. Display, ring and buttons are locked to one owner process, so the agent must drive the display through `micro_ui`, not `hal_display`. `micro_server` is not started by anything.
+`micro_hal` is the hardware layer: `lib_*` (logic) may import `hal_*` (devices), never the reverse. Display, ring and buttons are locked to one owner process, so the agent must drive the display through `micro_ui`, not `hal_display`. `micro_server` is not started by anything. `micro_ctl` serves the `capsulactl` installer on port 8090 without a password, so it must never expose audio or control; the agent starts it before opening audio or sockets, because the server outlives the agent and would hold inherited descriptors.
 
 **Agent.** A single cooperative loop without threads; ASR, LLM calls and TTS synthesis block it.
 

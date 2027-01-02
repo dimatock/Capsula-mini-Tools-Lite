@@ -4,7 +4,7 @@
 слушает ключевую фразу, записывает вопрос, получает ответ, озвучивает
 его и управляет дисплеем, кольцом, музыкой и железом.
 
-Версия 0.1.68.
+Версия 0.1.69.
 
 ## Что умеет
 
@@ -181,6 +181,7 @@
 | `audio` | имя Bluetooth и сохранённую громкость |
 | `network` | watchdog и время до точки доступа |
 | `server` | порт веб-портала |
+| `ctl` | запускать ли сервер установки [`capsulactl`](../micro_ctl/README.md) |
 | `player` | адрес, порт и таймауты плеера |
 | `radio` | файл радио, поведение при ошибках, состояние и исключения |
 | `yawave` | включена ли «Моя волна» |
@@ -243,6 +244,7 @@ LLM агент слушает следующий вопрос; выход - по
 | `audio` | `bt_alias=Capsula Mini`, `save_ms=5000`, `last_volume=35` |
 | `network` | `watchdog_ms=30000`, `ap_after_ms=180000` |
 | `server` | `port=8080` |
+| `ctl` | `enabled=true` |
 | `player` | `enabled=true`, `host=127.0.0.1`, `port=8767`, `status_ms=200`, `timeout_ms=2000` |
 | `radio` | `enabled=true`, `file=radio.txt`, `auto_next=true`, `announce=true`, `announce_auto=true`, `max_failures=3`, `prepare_timeout_ms=15000`, `state=radio_state.json`, `unavailable=radio_unavailable.json`, `excluded=radio_excluded.json` |
 | `yawave` | `enabled=true` |

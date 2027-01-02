@@ -1,0 +1,462 @@
+#!/usr/bin/env bash
+# capsulactl - управление колонкой VK Капсула Мини с компьютера.
+# Работает и в bash 3.2, который стоит на Mac.
+set -u
+
+VERSION=0.1.0
+PORT=8090
+SSH_PORT=2222
+CONFIG="${XDG_CONFIG_HOME:-$HOME/.config}/capsulactl"
+CTL="sh /home/microp/micro_ctl/ctl.sh"
+
+# ssh сам вызывает этот файл, чтобы узнать пароль.
+if [ -n "${CAPSULACTL_PASSWORD_FILE:-}" ]; then
+    cat "$CAPSULACTL_PASSWORD_FILE"
+    exit
+fi
+
+case "$0" in
+    */*) SELF=$(cd "$(dirname "$0")" && pwd)/$(basename "$0") ;;
+    *) SELF=$(command -v "$0") ;;
+esac
+
+die() {
+    echo "capsulactl: $*" >&2
+    exit 1
+}
+
+usage() {
+    cat <<'EOF'
+capsulactl - управление колонкой
+
+  capsulactl mic                          колонка как микрофон компьютера
+  capsulactl status                       что работает, память, версии
+  capsulactl logs [agent|player|ui] [-f]  журнал, -f - следить за новым
+  capsulactl restart [agent|player|ui|all]
+  capsulactl shell [команда]              командная строка колонки
+  capsulactl host [адрес]                 показать или сменить адрес
+  capsulactl login                        ввести пароль SSH заново
+  capsulactl update                       скачать новую версию с колонки
+
+Связь выбирается сама: USB, если колонка видна в adb, иначе Wi-Fi.
+Задать явно: capsulactl --usb … или capsulactl --wifi …
+EOF
+}
+
+# --- связь с колонкой -------------------------------------------------
+
+LINK=auto
+USB=
+# Почему не удалось связаться.
+ERROR=
+
+find_usb() {
+    USB=
+    [ "$LINK" != wifi ] || return 1
+    command -v adb >/dev/null 2>&1 || return 1
+    local serial
+    for serial in $(adb devices -l 2>/dev/null </dev/null |
+            grep ' usb:' | grep ' device ' | cut -d' ' -f1); do
+        # По USB может быть подключён и телефон.
+        if [ "$(adb -s "$serial" shell \
+                '[ -f /home/microp/micro_ctl/ctl.sh ] && echo capsula' \
+                2>/dev/null </dev/null | tr -d '\r')" = capsula ]; then
+            USB=$serial
+            return 0
+        fi
+    done
+    return 1
+}
+
+host() {
+    [ -s "$CONFIG/host" ] ||
+        die "не задан адрес колонки: capsulactl host АДРЕС"
+    cat "$CONFIG/host"
+}
+
+# ssh_with ФАЙЛ_С_ПАРОЛЕМ параметры ssh…
+ssh_with() {
+    local file=$1 address
+    shift
+    address=$(host) || exit 1
+    # Dropbear на колонке не принимает ключи, только пароль.
+    CAPSULACTL_PASSWORD_FILE=$file SSH_ASKPASS=$SELF \
+        SSH_ASKPASS_REQUIRE=force DISPLAY=${DISPLAY:-:0} \
+        ssh -p "$SSH_PORT" -o ConnectTimeout=5 \
+        -o ServerAliveInterval=5 -o ServerAliveCountMax=3 \
+        -o StrictHostKeyChecking=accept-new -o LogLevel=ERROR \
+        -o PreferredAuthentications=password -o PubkeyAuthentication=no \
+        -o NumberOfPasswordPrompts=1 "$@" "capsula@$address" \
+        ${REMOTE:+"$REMOTE"}
+}
+
+login() {
+    local password
+    host >/dev/null || exit 1
+    for _ in 1 2 3; do
+        printf 'Пароль SSH колонки: ' >/dev/tty 2>/dev/null ||
+            die "нет сохранённого пароля: выполни capsulactl login"
+        IFS= read -r -s password </dev/tty || exit 1
+        echo >/dev/tty
+        (umask 077; mkdir -p "$CONFIG"
+         printf '%s\n' "$password" >"$CONFIG/password.new")
+        if REMOTE=true ssh_with "$CONFIG/password.new" -n; then
+            mv -f "$CONFIG/password.new" "$CONFIG/password"
+            return 0
+        fi
+        rm -f "$CONFIG/password.new"
+    done
+    die "войти не удалось"
+}
+
+# До 8.4 ssh не умел брать пароль у программы и спрашивал бы его каждый раз.
+old_ssh() {
+    local version major minor
+    version=$(ssh -V 2>&1)
+    version=${version#OpenSSH_}
+    major=${version%%.*}
+    minor=${version#*.}
+    minor=${minor%%[!0-9]*}
+    case "$major$minor" in
+        '' | *[!0-9]*) return 1 ;;
+    esac
+    [ "$major" -lt 8 ] || { [ "$major" -eq 8 ] && [ "${minor:-0}" -lt 4 ]; }
+}
+
+# connect [again]: again - повторное подключение, без вопросов с клавиатуры.
+connect() {
+    if find_usb; then
+        return 0
+    fi
+    if [ "$LINK" = usb ]; then
+        ERROR="колонка не видна в adb по USB"
+        return 1
+    fi
+    if [ "${1:-}" = again ] && [ ! -s "$CONFIG/password" ]; then
+        ERROR="жду колонку по USB: пароль для Wi-Fi не сохранён"
+        return 1
+    fi
+    command -v ssh >/dev/null 2>&1 || die "нет ssh"
+    ! old_ssh || die "нужен OpenSSH 8.4 или новее"
+    [ -s "$CONFIG/password" ] || login
+}
+
+require() {
+    connect || die "$ERROR"
+}
+
+# Терминал нужен, чтобы программа на колонке завершилась вместе с нами.
+remote_tty() {
+    if [ -n "$USB" ]; then
+        adb -s "$USB" shell -t -t "$1" </dev/null
+    else
+        # Не -n: с ним ssh сначала отключает Ctrl+C в нашем терминале.
+        REMOTE=$1 ssh_with "$CONFIG/password" -tt </dev/null
+    fi
+}
+
+# Команда на колонке без ввода с клавиатуры.
+remote() {
+    if [ -n "$USB" ]; then
+        adb -s "$USB" shell "$1" </dev/null
+    else
+        REMOTE=$1 ssh_with "$CONFIG/password" -n -T
+    fi
+}
+
+shell() {
+    if [ $# -gt 0 ]; then
+        remote "$*"
+    elif [ -n "$USB" ]; then
+        adb -s "$USB" shell
+    else
+        REMOTE='' ssh_with "$CONFIG/password" -t
+    fi
+}
+
+# --- микрофон ---------------------------------------------------------
+
+MODULES=
+STREAM=
+LOCK=
+DEVICE='BlackHole 2ch'
+SINK=capsula_sink
+MIC=capsula_mic
+
+prepare_mac() {
+    local missing=
+    command -v sox >/dev/null 2>&1 || missing="brew install sox"
+    if ! system_profiler SPAudioDataType 2>/dev/null |
+            grep -q "$DEVICE"; then
+        missing="${missing:+$missing
+  }brew install --cask blackhole-2ch    # потом перезагрузи Mac"
+    fi
+    [ -z "$missing" ] || die "не хватает программ, установи:
+  $missing"
+}
+
+unload_modules() {
+    local id
+    for id in $MODULES; do
+        pactl unload-module "$id" >/dev/null 2>&1
+    done
+    MODULES=
+}
+
+prepare_linux() {
+    command -v pactl >/dev/null 2>&1 && command -v pacat >/dev/null 2>&1 ||
+        die "нет pactl и pacat, установи пакет pulseaudio-utils
+  (в Arch - libpulse)"
+    pactl info >/dev/null 2>&1 ||
+        die "не отвечает звуковая система (PipeWire или PulseAudio)"
+    # Остатки прошлого запуска: сначала зависимый источник.
+    MODULES=$(pactl list short modules | grep -w "$MIC" | cut -f1
+              pactl list short modules | grep "sink_name=$SINK" | cut -f1)
+    unload_modules
+    local id
+    id=$(pactl load-module module-null-sink "sink_name=$SINK" \
+        rate=16000 channels=1 channel_map=mono \
+        sink_properties=device.description=Capsula-Mini-stream) ||
+        die "не удалось создать виртуальный микрофон"
+    MODULES=$id
+    id=$(pactl load-module module-remap-source "source_name=$MIC" \
+        "master=$SINK.monitor" channels=1 channel_map=mono \
+        master_channel_map=mono \
+        source_properties=device.description=Capsula-Mini) ||
+        die "не удалось создать виртуальный микрофон"
+    MODULES="$id $MODULES"
+}
+
+mic_stream() {
+    if [ -n "$USB" ]; then
+        adb -s "$USB" exec-out "$CTL mic" </dev/null
+    else
+        remote "$CTL mic"
+    fi
+}
+
+# После заминки сети звук приходит разом, и без этого фильтра задержка
+# осталась бы навсегда. Он считает, сколько звука ещё не сыграно, и
+# отбрасывает лишнее. Первые секунды не отдаёт совсем: новый виртуальный
+# выход PulseAudio заранее заполнен двумя секундами тишины, и звук встал
+# бы в очередь за ней.
+trim_delay() {
+    if ! perl -MTime::HiRes -e 1 >/dev/null 2>&1; then
+        exec cat
+    fi
+    exec perl -MTime::HiRes=time -e '
+        my ($rate, $queue, $last, $odd, $drop) = (32000, 0, time, "", 0);
+        my ($skip, $age) = (shift, 0);
+        while (sysread(STDIN, my $data, 4096)) {
+            $data = $odd . $data;
+            $odd = length($data) % 2 ? chop($data) : "";
+            my $now = time;
+            # Часы компьютера могли перевести назад.
+            my $step = $now > $last ? $now - $last : 0;
+            $last = $now;
+            $age += $step;
+            $queue -= $step * $rate;
+            $queue = 0 if $queue < 0;
+            $drop = 1 if $queue > 0.5 * $rate;
+            $drop = 0 if $queue < 0.1 * $rate;
+            next if $drop || $age < $skip;
+            $queue += length($data);
+            for (my $done = 0; $done < length($data);) {
+                my $sent = syswrite(STDOUT, $data, length($data) - $done,
+                                    $done);
+                exit 0 unless defined $sent;
+                $done += $sent;
+            }
+        }' "$1"
+}
+
+play() {
+    if [ "$SYSTEM" = Darwin ]; then
+        exec sox -q --buffer 1024 -t raw -r 16000 -e signed-integer -b 16 \
+            -c 1 - -r 48000 -c 2 -t coreaudio "$DEVICE"
+    fi
+    exec pacat --playback "--device=$SINK" --raw --format=s16le \
+        --rate=16000 --channels=1 --latency-msec=100 \
+        --client-name=capsulactl
+}
+
+# mic_ready [again]: можно ли брать звук; причина отказа - в ERROR.
+mic_ready() {
+    local answer
+    connect "${1:-}" || return 1
+    answer=$(remote "$CTL mic-check" 2>&1 | tr -d '\r')
+    case "$answer" in
+        ok) return 0 ;;
+        *"Permission denied"*)
+            die "пароль не подошёл: capsulactl login" ;;
+        *"Host key verification failed"*)
+            die "у колонки сменился ключ SSH. Если ты её перепрошивал:
+  ssh-keygen -R '[$(host)]:$SSH_PORT'" ;;
+        *"ctl.sh"*) ERROR="на колонке нет micro_ctl" ;;
+        '') ERROR="колонка не отвечает" ;;
+        *) ERROR=$answer ;;
+    esac
+    return 1
+}
+
+lock_mic() {
+    local owner
+    mkdir -p "$CONFIG"
+    if ! mkdir "$CONFIG/mic.lock" 2>/dev/null; then
+        owner=$(cat "$CONFIG/mic.lock/pid" 2>/dev/null)
+        if [ -n "$owner" ] && kill -0 "$owner" 2>/dev/null; then
+            die "микрофон уже включён, PID $owner"
+        fi
+        mkdir -p "$CONFIG/mic.lock"
+    fi
+    LOCK=$CONFIG/mic.lock
+    echo $$ >"$LOCK/pid"
+}
+
+stop_mic() {
+    trap '' INT TERM HUP
+    [ -z "$STREAM" ] || kill -TERM -- "-$STREAM" 2>/dev/null
+    unload_modules
+    [ -z "$LOCK" ] || rm -rf "$LOCK"
+}
+
+# Поток идёт в фоне, в своей группе процессов: пока bash ждёт обычную
+# команду, он не реагирует на закрытие окна и kill.
+stream() {
+    local code
+    set -m
+    {
+        mic_stream | trim_delay "$1" | play
+        exit "${PIPESTATUS[2]}"
+    } &
+    STREAM=$!
+    set +m
+    wait "$STREAM"
+    code=$?
+    STREAM=
+    return "$code"
+}
+
+mic() {
+    local skip=2 shown=
+    SYSTEM=$(uname -s)
+    mic_ready || die "$ERROR"
+    trap stop_mic EXIT
+    trap 'exit 0' INT TERM HUP
+    lock_mic
+    case "$SYSTEM" in
+        Darwin)
+            prepare_mac
+            echo "В программе выбери микрофон: $DEVICE"
+            ;;
+        Linux)
+            prepare_linux
+            echo "В программе выбери микрофон: Capsula-Mini"
+            ;;
+        *) die "поддерживаются только Mac и Linux" ;;
+    esac
+    while true; do
+        if [ -n "$USB" ]; then
+            echo "Микрофон включён, связь по USB. Остановить: Ctrl+C"
+        else
+            echo "Микрофон включён, связь по Wi-Fi. Остановить: Ctrl+C"
+        fi
+        stream "$skip"
+        # 141 - звук некуда отдавать: закрылся сам приёмник.
+        case $? in
+            0 | 141) ;;
+            *) die "виртуальный микрофон не принимает звук" ;;
+        esac
+        skip=0
+        shown=
+        echo "Связь прервалась, подключаюсь заново"
+        sleep 2
+        until mic_ready again; do
+            [ "$ERROR" = "$shown" ] || echo "$ERROR"
+            shown=$ERROR
+            sleep 3
+        done
+    done
+}
+
+# --- разбор команд ----------------------------------------------------
+
+service() {
+    case "$1" in
+        agent | player | ui) ;;
+        *) die "неизвестная служба $1: agent, player или ui" ;;
+    esac
+}
+
+case "${1:-}" in
+    --usb) LINK=usb; shift ;;
+    --wifi) LINK=wifi; shift ;;
+esac
+command=${1:-help}
+[ $# -eq 0 ] || shift
+
+case "$command" in
+    mic)
+        mic
+        ;;
+    status)
+        require
+        remote "$CTL status"
+        ;;
+    logs)
+        follow=
+        name=agent
+        for word in "$@"; do
+            case "$word" in
+                -f) follow=-f ;;
+                *) service "$word"; name=$word ;;
+            esac
+        done
+        require
+        if [ -n "$follow" ]; then
+            remote_tty "$CTL logs $name -f"
+        else
+            remote "$CTL logs $name"
+        fi
+        ;;
+    restart)
+        name=${1:-agent}
+        [ "$name" = all ] || service "$name"
+        require
+        remote "$CTL restart $name"
+        ;;
+    shell)
+        require
+        shell "$@"
+        ;;
+    host)
+        if [ $# -eq 0 ]; then
+            host
+        else
+            case "$1" in
+                -* | *[!A-Za-z0-9.-]*) die "неверный адрес: $1" ;;
+            esac
+            mkdir -p "$CONFIG"
+            echo "$1" >"$CONFIG/host"
+        fi
+        ;;
+    login)
+        login
+        ;;
+    update)
+        address=$(host) || exit 1
+        script=$(curl -fsS "http://$address:$PORT/install.sh") ||
+            die "колонка не отдала скрипт установки"
+        sh -c "$script"
+        ;;
+    version | --version)
+        echo "$VERSION"
+        ;;
+    help | -h | --help)
+        usage
+        ;;
+    *)
+        usage >&2
+        exit 2
+        ;;
+esac

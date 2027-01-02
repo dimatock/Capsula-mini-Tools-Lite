@@ -6,6 +6,7 @@
 """
 
 import gc
+import os
 
 from micro_agent.commands import CommandContext, parse as parse_command
 from micro_agent.intent import (
@@ -30,6 +31,7 @@ from micro_radio.text import announce_name, speech_text
 # Без порога MicroPython собирает мусор, только заполнив всю кучу, и процесс
 # постоянно занимает в памяти весь heapsize.
 GC_THRESHOLD = 1024 * 1024
+CTL = "/home/microp/micro_ctl/ctl.sh"
 ERROR_RECOVER_MS = 5000
 ERROR_TASK = "error-recovery"
 # Столько мс за шаг ждём текст от модели: пока идёт ожидание, кнопки не
@@ -1579,6 +1581,12 @@ def apply_saved_volume(audio, settings):
     return value
 
 
+def start_ctl(settings, run=os.system):
+    """Включить или выключить сервер установки `capsulactl`."""
+    action = "start" if settings.get_bool("ctl", "enabled", True) else "stop"
+    run("sh {} server {} </dev/null >/dev/null 2>&1".format(CTL, action))
+
+
 def main():
     if hasattr(gc, "threshold"):  # в CPython его нет
         gc.threshold(GC_THRESHOLD)
@@ -1598,6 +1606,10 @@ def main():
     for problem in settings.errors:
         print("settings:", problem)
     config = settings.agent_config()
+
+    # До открытия звука и сокетов: сервер переживёт агента и удерживал бы
+    # унаследованные от него файлы.
+    start_ctl(settings)
 
     ui = build_ui(settings)
     audio = Audio(save_ms=settings.get_int("audio", "save_ms", 100, 60000))
